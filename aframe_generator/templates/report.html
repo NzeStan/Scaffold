@@ -339,7 +339,7 @@ th .src-tag { display: block; margin-left: 0; margin-top: 1px; }
       <th style="width:12%;">Basis</th>
       <th style="width:14%;">Governing LC</th>
       <th>Load Combination</th>
-      <th style="width:18%; background:var(--gold); color:var(--navy);">Total Load (kN)</th>
+      <th style="width:18%;">Total Load (kN)</th>
     </tr>
   </thead>
   <tbody>
@@ -726,8 +726,8 @@ th .src-tag { display: block; margin-left: 0; margin-top: 1px; }
   <tbody>
     <tr><td rowspan="4" style="font-weight:bold; color:var(--navy-mid);">Right-angle Coupler (RA)</td>
         <td>Slipping force F<sub>s,k</sub> (kN)</td>
-        <td style="text-align:center; font-weight:bold; {% if connection_class.class == 'Class A' %}background:#D4EDDA;{% endif %}">10.0</td>
-        <td style="text-align:center; font-weight:bold; {% if connection_class.class == 'Class B' %}background:#D4EDDA;{% endif %}">15.0</td></tr>
+        <td style="text-align:center; font-weight:bold;">10.0</td>
+        <td style="text-align:center; font-weight:bold;">15.0</td></tr>
     <tr><td>Cruciform bending moment M<sub>B,k</sub> (kNm)</td><td style="text-align:center;">-</td><td style="text-align:center;">0.8</td></tr>
     <tr><td>Pull-apart force F<sub>p,k</sub> (kN)</td><td style="text-align:center;">20.0</td><td style="text-align:center;">30.0</td></tr>
     <tr><td>Rotational moment M<sub>T,k</sub> (kNm)</td><td style="text-align:center;">-</td><td style="text-align:center;">0.13</td></tr>
@@ -750,7 +750,7 @@ th .src-tag { display: block; margin-left: 0; margin-top: 1px; }
       <th style="width:22%;">Member</th>
       <th style="width:22%;">Node</th>
       <th style="width:22%;">L/C</th>
-      <th style="width:34%; background:var(--gold); color:var(--navy);">Axial Force (kN)</th>
+      <th style="width:34%;">Axial Force (kN)</th>
     </tr>
   </thead>
   <tbody>
@@ -759,7 +759,7 @@ th .src-tag { display: block; margin-left: 0; margin-top: 1px; }
       <td style="text-align:center; font-weight:bold;">{{ m.member }}</td>
       <td style="text-align:center;">{{ m.node or '' }}</td>
       <td style="text-align:center;">{{ m.lc }}</td>
-      <td style="text-align:center; font-weight:bold; {% if m.axial == max_axial %}background:#D4EDDA;{% endif %}">{{ "%.3f"|format(m.axial) }}</td>
+      <td style="text-align:center; font-weight:bold;">{{ "%.3f"|format(m.axial) }}</td>
     </tr>
     {% endfor %}
   </tbody>
@@ -827,7 +827,7 @@ th .src-tag { display: block; margin-left: 0; margin-top: 1px; }
     <tr>
       <th style="width:33%;">Member</th>
       <th style="width:33%;">L/C</th>
-      <th style="width:34%; background:var(--gold); color:var(--navy);">Local Displacement (mm)</th>
+      <th style="width:34%;">Local Displacement (mm)</th>
     </tr>
   </thead>
   <tbody>
@@ -835,7 +835,7 @@ th .src-tag { display: block; margin-left: 0; margin-top: 1px; }
     <tr>
       <td style="text-align:center; font-weight:bold;">{{ m.member }}</td>
       <td style="text-align:center;">{{ m.lc }}</td>
-      <td style="text-align:center; font-weight:bold; {% if m.mm == max_vert_mm %}background:#D4EDDA;{% endif %}">{{ "%.3f"|format(m.mm) }}</td>
+      <td style="text-align:center; font-weight:bold;">{{ "%.3f"|format(m.mm) }}</td>
     </tr>
     {% endfor %}
   </tbody>
@@ -887,7 +887,7 @@ th .src-tag { display: block; margin-left: 0; margin-top: 1px; }
     <tr>
       <th style="width:33%;">Member</th>
       <th style="width:33%;">L/C</th>
-      <th style="width:34%; background:var(--gold); color:var(--navy);">Local Displacement (mm)</th>
+      <th style="width:34%;">Local Displacement (mm)</th>
     </tr>
   </thead>
   <tbody>
@@ -895,7 +895,7 @@ th .src-tag { display: block; margin-left: 0; margin-top: 1px; }
     <tr>
       <td style="text-align:center; font-weight:bold;">{{ m.member }}</td>
       <td style="text-align:center;">{{ m.lc }}</td>
-      <td style="text-align:center; font-weight:bold; {% if m.mm == max_horiz_mm %}background:#D4EDDA;{% endif %}">{{ "%.3f"|format(m.mm) }}</td>
+      <td style="text-align:center; font-weight:bold;">{{ "%.3f"|format(m.mm) }}</td>
     </tr>
     {% endfor %}
   </tbody>

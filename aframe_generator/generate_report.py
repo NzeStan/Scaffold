@@ -81,6 +81,7 @@ TMPL_DIR = ROOT / 'templates'
 OUT_DIR  = ROOT / 'output'
 PROJECT_ROOT = ROOT.parent
 RENDERER_DIR = PROJECT_ROOT / '3D Renderer'
+SOLE_BOARD_POSTER_PDF = PROJECT_ROOT / 'shared_assets' / 'Sole_Board_Reject_Poster.pdf'
 DRAWING_DIR  = PROJECT_ROOT / '2D_3D_GENERATOR'
 
 sys.path.insert(0, str(ROOT))
@@ -382,7 +383,7 @@ def _run_command(label, command, cwd, timeout=300):
     return True
 
 
-def auto_render_3d_model(std_path):
+def auto_render_3d_model(std_path, show_sole_board=False, show_base_plate=True):
     renderer = RENDERER_DIR / "scaffold_renderer.py"
     if not renderer.exists():
         print(f"  [WARN] 3D renderer not found: {renderer}")
@@ -397,6 +398,10 @@ def auto_render_3d_model(std_path):
         output_path.resolve(),
         "--no-jpg",
     ]
+    if show_sole_board:
+        command.append("--sole-board")
+    if not show_base_plate:
+        command.append("--no-base-plate")
 
     # A-Frame scaffolds have no working platforms, so the renderer is never given a
     # --platforms file here (unlike scafold_generator) — this also avoids picking up a
@@ -678,9 +683,9 @@ def create_landscape_image_pdf(image_path, output_pdf, title):
     return True
 
 
-def append_engineering_drawings(report_pdf, drawings, model_image_path=None):
+def append_engineering_drawings(report_pdf, drawings, model_image_path=None, poster_pdf_path=None):
     valid = [d for d in drawings if Path(d.get("path", "")).exists()]
-    if not valid:
+    if not valid and not model_image_path and not poster_pdf_path:
         return False
 
     try:
@@ -740,6 +745,16 @@ def append_engineering_drawings(report_pdf, drawings, model_image_path=None):
                 writer.add_outline_item("3D Isometric View - Large", start_page)
                 model_appended = True
 
+        poster_appended = False
+        if poster_pdf_path and Path(poster_pdf_path).exists():
+            start_page = len(writer.pages)
+            poster_reader = PdfReader(str(poster_pdf_path), strict=False)
+            for page in poster_reader.pages:
+                writer.add_page(page)
+            writer.add_named_destination("/sole-board-poster", start_page)
+            writer.add_outline_item("Sole Board Safety Poster", start_page)
+            poster_appended = True
+
         fixed = _direct_pdf_link_targets(writer, destinations, ArrayObject, NameObject)
 
         with open(tmp_pdf, "wb") as fout:
@@ -750,7 +765,8 @@ def append_engineering_drawings(report_pdf, drawings, model_image_path=None):
         except Exception:
             pass
         model_msg = "; appended large 3D model page" if model_appended else ""
-        print(f"  PDF   ->  appended {len(valid)} engineering drawing PDFs{model_msg}; repaired {fixed} internal links")
+        poster_msg = "; appended sole board safety poster" if poster_appended else ""
+        print(f"  PDF   ->  appended {len(valid)} engineering drawing PDFs{model_msg}{poster_msg}; repaired {fixed} internal links")
         return True
     except Exception as exc:
         print(f"  [WARN] Could not append engineering drawings: {exc}")
@@ -932,7 +948,11 @@ def main():
     )
 
     if not args.skip_3d_render and _bool_setting(project.get("AUTO_RENDER_3D_MODEL"), True):
-        auto_render_3d_model(std_path)
+        auto_render_3d_model(
+            std_path,
+            show_sole_board=_bool_setting(project.get("SHOW_SOLE_BOARD"), False),
+            show_base_plate=_bool_setting(project.get("SHOW_BASE_PLATE"), True),
+        )
 
     engineering_drawings = []
     if (
@@ -1400,8 +1420,10 @@ def main():
         place_attachments(pdf_path, attachments)
         show_3d_iso = _bool_setting(project.get("SHOW_3D_ISOMETRIC_PAGE"), True)
         model_img = find_image_file('3d_model') if show_3d_iso else None
-        if engineering_drawings or model_img:
-            append_engineering_drawings(pdf_path, engineering_drawings, model_img)
+        show_sole_board_poster = _bool_setting(project.get("SHOW_SOLE_BOARD_POSTER"), True)
+        poster_pdf = SOLE_BOARD_POSTER_PDF if (show_sole_board_poster and SOLE_BOARD_POSTER_PDF.exists()) else None
+        if engineering_drawings or model_img or poster_pdf:
+            append_engineering_drawings(pdf_path, engineering_drawings, model_img, poster_pdf)
         else:
             repair_pdf_links(pdf_path)
 

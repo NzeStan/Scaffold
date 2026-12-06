@@ -2,8 +2,8 @@
 # Lines starting with # are ignored. Format: KEY: value
 
 # Document
-DOCUMENT_NO:         PMS-WA-ARCO-101
-SCAFFOLD_DRAWING_NO: PMS-WA-ARCO-101
+DOCUMENT_NO:         PMS-WA-ARCO-105
+SCAFFOLD_DRAWING_NO: PMS-WA-ARCO-105
 REVISION:            0
 
 # Integrated outputs
@@ -13,14 +13,20 @@ AUTO_ENGINEERING_DRAWINGS:   yes
 ENGINEERING_DRAWING_FORMAT:  standard
 # Show the large 3D Isometric View as the last page of the PDF (default: yes)
 SHOW_3D_ISOMETRIC_PAGE:      no
+# Draw a timber sole board directly under each base plate in the 3D model (default: no)
+SHOW_SOLE_BOARD:             no
+# Draw a base plate at each base support node in the 3D model (default: yes)
+SHOW_BASE_PLATE:             yes
+# Append the "Sole Board Reject Poster" safety page as the last page of the PDF (default: yes)
+SHOW_SOLE_BOARD_POSTER:      yes
 
 # Scaffold location and type
-LOCATION:            GT-8
-AREA:                A
+LOCATION:            Train 3
+AREA:                D
 SCAFFOLD_TYPE:       A-Frame
 RISK_LEVEL:          Medium
 # Cover page CATEGORY label: yes = "Category 1 Engineered Scaffold", no/blank = "Category 2 Engineered Scaffold".
-CATEGORY_1_ASSURANCE_NOTE: yes
+CATEGORY_1_ASSURANCE_NOTE: no
 
 # Page 2 — Reaction on Parent Structure (Ties).
 # Set to "yes" to include the full tie-by-tie reaction table as a separate calc page.
@@ -37,7 +43,7 @@ TIE_FORCE_FZ:
 TIE_FORCE_FY:
 
 PERMIT_NO:
-ERMT_NO:             PIC/PMS/26/4255
+ERMT_NO:             PIC/PMS/26/4623
 
 # Optional cover-page callouts, shown once under Brief Description (after the tie display
 # if this project has ties). Leave blank to omit entirely.
@@ -59,11 +65,11 @@ PREPARED_BY_NAME:
 
 
 # Job details
-EQUIPMENT_NAME:      lube oil cooler tube bundle   
-EQUIPMENT_TAG:       E-4001-A/B
+EQUIPMENT_NAME:         
+EQUIPMENT_TAG:       
 LINE_NUMBER:    
 WORK_ORDER:          
-PURPOSE:             removal/reinstatement
+PURPOSE:             removal/reinstatement of pipe
 STRUCTURE_ABOVE_GROUND_M: 
 WIND_CALC_HEIGHT_M: 
 DOC_LIFE:            3 Years
@@ -71,7 +77,7 @@ DOC_LIFE:            3 Years
 # Chain hoist load split. If the design hoist load was divided into equal parts in STAAD
 # (one share per hoist point), enter the number of parts and the report multiplies the
 # STAAD hoist and impact loads back up (SWL, design load, impact). Blank = used as-is.
-HOIST_LOAD_SPLIT:    2
+HOIST_LOAD_SPLIT:    0
 
 # Connection Stability Check — auto-computed from the STAAD output (member forces,
 # ULS first with an SLS fallback). Override only if that computation can't be trusted:

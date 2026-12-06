@@ -234,9 +234,16 @@ th .src-tag { display: block; margin-left: 0; margin-top: 1px; }
       <div style="border:1px solid var(--border); padding:10px 12px;">
         <div class="sub-hdr" style="margin:0 0 6px 0;">BRIEF DESCRIPTION OF SCAFFOLD DESIGN</div>
         <p style="line-height:1.7; text-align:justify; font-size:9.5pt;">{{ structural.brief_description }}</p>
+        {% if not is_load_bearing_concentrated %}
         <p style="margin-top:8px; font-size:11pt; font-weight:bold; color:var(--navy);">
           LOAD INTENSITY: {{ structural.swl_display }} kN/m&sup2;
         </p>
+        {% endif %}
+        {% if is_load_bearing and load_bearing_swl_kn is not none %}
+        <p style="margin-top:2px; font-size:11pt; font-weight:bold; color:var(--navy);">
+          SAFE WORKING LOAD (SWL): {{ load_bearing_swl_kn }} kN ({{ load_bearing_swl_kg | int }} kg)
+        </p>
+        {% endif %}
       </div>
     </div>
 
@@ -350,7 +357,7 @@ th .src-tag { display: block; margin-left: 0; margin-top: 1px; }
       <th style="width:12%;">Basis</th>
       <th style="width:14%;">Governing LC</th>
       <th>Load Combination</th>
-      <th style="width:18%; background:var(--gold); color:var(--navy);">Total Load (kN)</th>
+      <th style="width:18%;">Total Load (kN)</th>
     </tr>
   </thead>
   <tbody>
@@ -483,7 +490,7 @@ th .src-tag { display: block; margin-left: 0; margin-top: 1px; }
     <td style="border:none; padding:2px 0; line-height:1.7;">
       A 3-D model was analysed using <strong>STAAD.Pro CONNECT Edition (V22)</strong> in accordance with
       EN 1993-1-1:2005.
-      {% if show_frictional_resistance %}Supports were modelled as pinned, with horizontal translations restrained by the frictional spring (KFX/KFZ = {{ structural.frictional_resistance.kfx }} kN/m) and all rotational degrees of freedom released. {% else %}Supports were modelled as pinned (FIXED BUT MX MY MZ): all translational degrees of freedom were restrained and all rotational degrees of freedom were released. {% endif %}Deflection checks were carried out by comparing the maximum deflection values
+      {% if show_frictional_resistance %}Supports were modelled as pinned, with horizontal translations restrained by the frictional spring (KFX/KFZ = {{ structural.frictional_resistance.kfx }} kN/m) and all rotational degrees of freedom released. {% endif %}Deflection checks were carried out by comparing the maximum deflection values
       obtained from the analysis with the applicable allowable deflection limits.
     </td>
   </tr>
@@ -506,22 +513,141 @@ th .src-tag { display: block; margin-left: 0; margin-top: 1px; }
     </td>
   </tr>
 </table>
-{% if structural.loads.dead_load_total_kn %}
+{% if is_load_bearing %}
+<div class="callout">
+  Scaffold Self-weight (DL) = <strong>{{ structural.loads.self_weight_total_kn }} kN</strong> <span class="src-tag">(Extracted from the STAAD output file)</span>
+</div>
+
+<div class="sub-hdr" style="margin-top:8px;">Applied Dead Load</div>
+<table style="border:none; margin:4px 0;">
+  <tr>
+    <td style="border:none; width:155px; font-weight:bold; color:var(--navy-mid); font-size:8.5pt; vertical-align:top; padding:2px 8px 2px 0;"></td>
+    <td style="border:none; line-height:1.7;">
+      The equipment static weight is
+      <strong>{{ load_bearing_static_weight_kg | int }} kg &asymp; {{ load_bearing_static_weight_kn }} kN</strong>.
+      A <strong>25% allowance</strong> was adopted on the equipment load.
+    </td>
+  </tr>
+</table>
+<div class="callout">
+  Static Weight = {{ load_bearing_static_weight_kg | int }} kg x 9.81 / 1000 = <strong>{{ load_bearing_static_weight_kn }} kN</strong><br/>
+  Applied Dead Load (DL) = {{ load_bearing_static_weight_kn }} x (1 + 0.25) = <strong>{{ structural.loads.applied_dead_load_total_kn }} kN</strong>
+</div>
+{% elif structural.loads.dead_load_total_kn %}
 <div class="callout">
   Total Scaffold Weight (DL) = <strong>{{ structural.loads.dead_load_total_kn }} kN</strong> <span class="src-tag">(Extracted from the STAAD output file)</span>
 </div>
 {% endif %}
 
+{% if is_load_bearing and is_load_bearing_concentrated %}
+<div class="sub-hdr">Load Distribution</div>
+<table style="border:none; margin:4px 0;">
+  <tr>
+    <td style="border:none; width:155px; font-weight:bold; color:var(--navy-mid); font-size:8.5pt; vertical-align:top; padding:2px 8px 2px 0;"></td>
+    <td style="border:none; line-height:1.7;">
+      The applied Dead Load is not evenly spread over a deck here &mdash; it is applied as
+      concentrated point loads at specific locations on specific members in the STAAD model
+      (e.g. equipment resting on individual skid feet). No load intensity or tributary width
+      applies; each row below is the point load STAAD carries directly.
+    </td>
+  </tr>
+</table>
+<table style="font-size:8.4pt; margin:4px 0;">
+  <thead>
+    <tr>
+      <th style="width:44%;">Member</th>
+      <th style="width:28%;">Distance from Start (m)</th>
+      <th style="width:28%;">Point Load (kN)</th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for item in structural.load_bearing_concentrated_loads %}
+    <tr>
+      <td style="font-weight:bold; background:#DDEBF3;">{{ item.member_display }}</td>
+      <td style="text-align:center; background:#DDEBF3;">{% if item.distance_m is not none %}{{ "%.3f"|format(item.distance_m) }}{% else %}&mdash;{% endif %}</td>
+      <td style="text-align:center; font-weight:bold; background:#BFD8EE;">{{ "%.3f"|format(item.point_load_kn) }}</td>
+    </tr>
+    {% endfor %}
+  </tbody>
+  <tfoot>
+    <tr>
+      <td colspan="3" style="font-style:italic; font-size:7.8pt; color:var(--navy-mid); background:var(--row-alt); padding:3px 6px;">
+        Total concentrated Dead Load = <strong>{{ "%.3f"|format(structural.load_bearing_concentrated_total_kn) }} kN</strong>
+      </td>
+    </tr>
+  </tfoot>
+</table>
+
+{% elif is_load_bearing %}
+<div class="sub-hdr">Load Distribution</div>
+<table style="border:none; margin:4px 0;">
+  <tr>
+    <td style="border:none; width:155px; font-weight:bold; color:var(--navy-mid); font-size:8.5pt; vertical-align:top; padding:2px 8px 2px 0;"></td>
+    <td style="border:none; line-height:1.7;">
+      The applied Dead Load is applied to the supporting members as a UDL member load in the
+      STAAD model, using the design load intensity of <strong>{{ structural.swl_display }} kN/m&sup2;</strong> stated for
+      this load-bearing scaffold. The load intensity is multiplied by the tributary width of each supporting
+      member to obtain the applied member line load.
+    </td>
+  </tr>
+</table>
+
+{% for platform in structural.load_bearing_distribution %}{% if not platform.skip %}
+{% if platform.platform_label %}
+<div style="font-size:8.8pt; font-weight:bold; color:var(--navy); margin:10px 0 3px 0; border-bottom:1.2px solid var(--navy-mid); padding-bottom:2px;">{{ platform.platform_label }}</div>
+{% endif %}
+<table style="font-size:8.4pt; margin:4px 0;">
+  <thead>
+    <tr>
+      <th style="width:30%;">Member</th>
+      <th>Tributary Width (m)</th>
+      <th style="width:18%;">Load Intensity (kN/m&sup2;)</th>
+      <th style="width:18%;">Member Load (kN/m)</th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for item in platform.rows %}
+    {% set live_row_bg = '#EAF6EA' if item.member_role == 'Interior' else '#DDEBF3' %}
+    <tr>
+      <td style="font-weight:bold; background:{{ live_row_bg }};">{{ item.member_display }}</td>
+      <td style="text-align:center; background:{{ live_row_bg }};">{{ item.tributary_width_display }}</td>
+      <td style="text-align:center; background:{{ live_row_bg }};">{{ "%.3f"|format(item.load_intensity_kn_m2) }}</td>
+      <td style="text-align:center; font-weight:bold; background:#BFD8EE;">{{ "%.3f"|format(item.line_load_kn_m) }}</td>
+    </tr>
+    {% endfor %}
+  </tbody>
+  <tfoot>
+    <tr>
+      <td colspan="4" style="font-style:italic; font-size:7.8pt; color:var(--navy-mid); background:var(--row-alt); padding:3px 6px;">
+        Load Intensity = <strong>{{ "%.2f"|format(platform.load_intensity_kn_m2) }} kN/m&sup2;</strong>
+      </td>
+    </tr>
+  </tfoot>
+</table>
+{% if platform.also_applies_at %}
+<p style="font-size:7.8pt; font-style:italic; color:var(--navy-mid); margin:2px 0 6px 4px;">
+  The same load intensity and member loading apply at {{ platform.also_applies_at | join(' and ') }}.
+</p>
+{% endif %}
+{% endif %}{% endfor %}
+
+{% else %}
 <div class="sub-hdr">Live Load on Platforms</div>
 <table style="border:none; margin:4px 0;">
   <tr>
     <td style="border:none; width:155px; font-weight:bold; color:var(--navy-mid); font-size:8.5pt; vertical-align:top; padding:2px 8px 2px 0;">BS EN 12811-1</td>
     <td style="border:none; line-height:1.7;">
+      {% if structural.trap_live_bays %}
       Platform live loading is applied to the scaffold working platforms as member loads in the STAAD model
       &mdash; a constant UDL on a regular bay, or a linearly-varying (trapezoidal / triangular) load where the
-      bay width itself changes along the member, e.g. a radial platform. The load intensity is multiplied by
+      bay width itself changes along the member. The load intensity is multiplied by
       the tributary width of each supporting member (at each end, for a varying load) to obtain the applied
       member line load.
+      {% else %}
+      Platform live loading is applied to the scaffold working platforms as member UDLs in the STAAD
+      model. The load intensity is multiplied by the tributary width of each supporting member to obtain the
+      applied member line load.
+      {% endif %}
     </td>
   </tr>
 </table>
@@ -536,7 +662,7 @@ th .src-tag { display: block; margin-left: 0; margin-top: 1px; }
       <th style="width:30%;">Member</th>
       <th>Tributary Width (m)</th>
       <th style="width:18%;">Load Intensity (kN/m&sup2;)</th>
-      <th style="width:18%; background:var(--gold); color:var(--navy);">Member Load (kN/m)</th>
+      <th style="width:18%;">Member Load (kN/m)</th>
     </tr>
   </thead>
   <tbody>
@@ -564,6 +690,7 @@ th .src-tag { display: block; margin-left: 0; margin-top: 1px; }
 </p>
 {% endif %}
 {% endif %}{% endfor %}
+{% endif %}
 
 {% if structural.trap_live_bays %}
 <div class="sub-hdr" style="margin-top:10px;">Trapezoidal / Triangular Live Load (Radial Platform Bays) <span class="src-tag" style="font-size:7.5pt;">(Extracted from the STAAD output file)</span></div>
@@ -616,10 +743,20 @@ Apex end: w = 0 kN/m
 {% endif %}
 
 <div class="callout">
+  {% if is_load_bearing and is_load_bearing_concentrated %}
+  Each concentrated Dead Load is applied directly to its member as a point load &mdash; there is no load intensity or tributary width to apply.<br/>
+  Total applied Dead Load (DL) = <strong>{{ structural.loads.applied_dead_load_total_kn }} kN</strong> <span class="src-tag">(Extracted from the STAAD output file)</span>.
+  {% elif is_load_bearing %}
+  Member Load = Load Intensity &times; Tributary Width.
+  Edge members carry half the adjacent bay width; interior members carry half the bay from each side.<br/>
+  Governing load intensity = <strong>{{ structural.swl_display }} kN/m&sup2;</strong>.<br/>
+  Total applied Dead Load (DL) = <strong>{{ structural.loads.applied_dead_load_total_kn }} kN</strong> <span class="src-tag">(Extracted from the STAAD output file)</span>.
+  {% else %}
   Member Load = Load Intensity &times; Tributary Width.
   Edge members carry half the adjacent bay width; interior members carry half the bay from each side.<br/>
   Governing load intensity = <strong>{{ structural.swl_display }} kN/m&sup2;</strong>{% if structural.swl_load_class %} &mdash; BS EN 12811-1 Class {{ structural.swl_load_class }}{% endif %}.<br/>
   Total applied platform live load = <strong>{{ structural.loads.platform_live_total_kn }} kN</strong> <span class="src-tag">(Extracted from the STAAD output file)</span>.
+  {% endif %}
 </div>
 
 {% if structural.handrail_loads.has_x or structural.handrail_loads.has_z %}
@@ -748,8 +885,12 @@ Apex end: w = 0 kN/m
         Load combinations are specified in accordance with BS EN 12811-1:2003, Clause 6.2.9.2 (service and
         out-of-service load combinations). The applied partial safety factors for actions are given in Clause
         10.3.2: ULS combinations use gamma = <strong>1.5</strong>; SLS (characteristic) combinations use gamma = <strong>1.0</strong>.<br/>
+        {% if is_load_bearing %}
+        <strong>DL</strong> = Dead Load{% if has_wind %} &nbsp;|&nbsp; <strong>WLX/WLZ</strong> = Wind X/Z{% endif %}
+        {% else %}
         <strong>DL</strong> = Dead Load &nbsp;|&nbsp; <strong>LL</strong> = Platform Live Load &nbsp;|&nbsp;
         <strong>HLX/HLZ</strong> = Handrail X/Z{% if has_wind %} &nbsp;|&nbsp; <strong>WLX/WLZ</strong> = Wind X/Z{% endif %}
+        {% endif %}
       </td>
     </tr>
   </table>
@@ -852,8 +993,8 @@ Apex end: w = 0 kN/m
   <tbody>
     <tr><td rowspan="4" style="font-weight:bold; color:var(--navy-mid);">Right-angle Coupler (RA)</td>
         <td>Slipping force F<sub>s,k</sub> (kN)</td>
-        <td style="text-align:center; font-weight:bold; {% if connection_class.class == 'Class A' %}background:#D4EDDA;{% endif %}">10.0</td>
-        <td style="text-align:center; font-weight:bold; {% if connection_class.class == 'Class B' %}background:#D4EDDA;{% endif %}">15.0</td></tr>
+        <td style="text-align:center; font-weight:bold;">10.0</td>
+        <td style="text-align:center; font-weight:bold;">15.0</td></tr>
     <tr><td>Cruciform bending moment M<sub>B,k</sub> (kNm)</td><td style="text-align:center;">-</td><td style="text-align:center;">0.8</td></tr>
     <tr><td>Pull-apart force F<sub>p,k</sub> (kN)</td><td style="text-align:center;">20.0</td><td style="text-align:center;">30.0</td></tr>
     <tr><td>Rotational moment M<sub>T,k</sub> (kNm)</td><td style="text-align:center;">-</td><td style="text-align:center;">0.13</td></tr>
@@ -876,7 +1017,7 @@ Apex end: w = 0 kN/m
       <th style="width:22%;">Member</th>
       <th style="width:22%;">Node</th>
       <th style="width:22%;">L/C</th>
-      <th style="width:34%; background:var(--gold); color:var(--navy);">Axial Force (kN)</th>
+      <th style="width:34%;">Axial Force (kN)</th>
     </tr>
   </thead>
   <tbody>
@@ -885,7 +1026,7 @@ Apex end: w = 0 kN/m
       <td style="text-align:center; font-weight:bold;">{{ m.member }}</td>
       <td style="text-align:center;">{{ m.node or '' }}</td>
       <td style="text-align:center;">{{ m.lc }}</td>
-      <td style="text-align:center; font-weight:bold; {% if m.axial == max_axial %}background:#D4EDDA;{% endif %}">{{ "%.3f"|format(m.axial) }}</td>
+      <td style="text-align:center; font-weight:bold;">{{ "%.3f"|format(m.axial) }}</td>
     </tr>
     {% endfor %}
   </tbody>
@@ -953,7 +1094,7 @@ Apex end: w = 0 kN/m
     <tr>
       <th style="width:33%;">Member</th>
       <th style="width:33%;">L/C</th>
-      <th style="width:34%; background:var(--gold); color:var(--navy);">Local Displacement (mm)</th>
+      <th style="width:34%;">Local Displacement (mm)</th>
     </tr>
   </thead>
   <tbody>
@@ -961,7 +1102,7 @@ Apex end: w = 0 kN/m
     <tr>
       <td style="text-align:center; font-weight:bold;">{{ m.member }}</td>
       <td style="text-align:center;">{{ m.lc }}</td>
-      <td style="text-align:center; font-weight:bold; {% if m.mm == max_vert_mm %}background:#D4EDDA;{% endif %}">{{ "%.3f"|format(m.mm) }}</td>
+      <td style="text-align:center; font-weight:bold;">{{ "%.3f"|format(m.mm) }}</td>
     </tr>
     {% endfor %}
   </tbody>
@@ -1013,7 +1154,7 @@ Apex end: w = 0 kN/m
     <tr>
       <th style="width:33%;">Member</th>
       <th style="width:33%;">L/C</th>
-      <th style="width:34%; background:var(--gold); color:var(--navy);">Local Displacement (mm)</th>
+      <th style="width:34%;">Local Displacement (mm)</th>
     </tr>
   </thead>
   <tbody>
@@ -1021,7 +1162,7 @@ Apex end: w = 0 kN/m
     <tr>
       <td style="text-align:center; font-weight:bold;">{{ m.member }}</td>
       <td style="text-align:center;">{{ m.lc }}</td>
-      <td style="text-align:center; font-weight:bold; {% if m.mm == max_horiz_mm %}background:#D4EDDA;{% endif %}">{{ "%.3f"|format(m.mm) }}</td>
+      <td style="text-align:center; font-weight:bold;">{{ "%.3f"|format(m.mm) }}</td>
     </tr>
     {% endfor %}
   </tbody>

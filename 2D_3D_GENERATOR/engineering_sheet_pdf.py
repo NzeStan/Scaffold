@@ -298,6 +298,8 @@ def _layer_color(layer: str, explicit=None):
         return (0.0, 0.18, 0.75)
     if explicit == 6:
         return (0.85, 0.0, 0.85)
+    if explicit == 7:
+        return (0.05, 0.05, 0.05)
     if explicit == 8:
         return (0.45, 0.45, 0.45)
     layer = str(layer).upper()
@@ -632,45 +634,65 @@ def _draw_view_canvas(pdf: PdfCanvas, canvas, x: float, y: float, w: float, h: f
 
 
 def _write_pdf(path: Path, pdf: PdfCanvas) -> None:
-    width_pt = _pt(pdf.width_mm)
-    height_pt = _pt(pdf.height_mm)
-    content = "".join(pdf.commands).encode("latin-1", errors="replace")
+    _write_pdf_pages(path, [pdf])
 
+
+def _write_pdf_pages(path: Path, pages: list[PdfCanvas]) -> None:
+    """Write one PDF containing one page per entry in `pages`, in order.
+
+    Each PdfCanvas keeps its own content stream and its own copy of any images
+    it drew (logos are small, so duplicating them per page is simpler and more
+    robust than trying to de-duplicate XObjects across pages).
+    """
     objects: list[bytes] = []
 
     def add_object(data: bytes) -> int:
         objects.append(data)
         return len(objects)
 
-    add_object(b"<< /Type /Catalog /Pages 2 0 R >>")
-    add_object(b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
-    add_object(b"")
-    add_object(b"<< /Length %d >>\nstream\n" % len(content) + content + b"\nendstream")
-    add_object(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
-    add_object(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>")
+    catalog_no = add_object(b"")          # 1: Catalog, filled in once /Pages root is known
+    pages_no = add_object(b"")            # 2: Pages (kids list), filled in at the end
+    font1_no = add_object(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+    font2_no = add_object(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>")
 
-    image_object_numbers: list[tuple[str, int]] = []
-    for image in pdf.images:
-        data = image["data"]
-        if not isinstance(data, bytes):
-            continue
-        color_space = image.get("color_space", "DeviceRGB")
-        image_filter = image.get("filter", "DCTDecode")
-        image_dict = (
-            f"<< /Type /XObject /Subtype /Image /Width {int(image['width'])} "
-            f"/Height {int(image['height'])} /ColorSpace /{color_space} "
-            f"/BitsPerComponent 8 /Filter /{image_filter} /Length {len(data)} >>\n"
+    kid_refs: list[int] = []
+    for pdf in pages:
+        width_pt = _pt(pdf.width_mm)
+        height_pt = _pt(pdf.height_mm)
+        content = "".join(pdf.commands).encode("latin-1", errors="replace")
+        content_no = add_object(b"<< /Length %d >>\nstream\n" % len(content) + content + b"\nendstream")
+
+        image_object_numbers: list[tuple[str, int]] = []
+        for image in pdf.images:
+            data = image["data"]
+            if not isinstance(data, bytes):
+                continue
+            color_space = image.get("color_space", "DeviceRGB")
+            image_filter = image.get("filter", "DCTDecode")
+            image_dict = (
+                f"<< /Type /XObject /Subtype /Image /Width {int(image['width'])} "
+                f"/Height {int(image['height'])} /ColorSpace /{color_space} "
+                f"/BitsPerComponent 8 /Filter /{image_filter} /Length {len(data)} >>\n"
+            ).encode("ascii")
+            obj_no = add_object(image_dict + b"stream\n" + data + b"\nendstream")
+            image_object_numbers.append((str(image["name"]), obj_no))
+
+        xobjects = " ".join(f"/{name} {obj_no} 0 R" for name, obj_no in image_object_numbers)
+        resources = (
+            f"<< /Font << /F1 {font1_no} 0 R /F2 {font2_no} 0 R >> "
+            f"/XObject << {xobjects} >> >>"
+        )
+        page_no = add_object(b"")  # placeholder, filled in below once content/resources are known
+        page = (
+            f"<< /Type /Page /Parent {pages_no} 0 R /MediaBox [0 0 {_num(width_pt)} {_num(height_pt)}] "
+            f"/Resources {resources} /Contents {content_no} 0 R >>"
         ).encode("ascii")
-        obj_no = add_object(image_dict + b"stream\n" + data + b"\nendstream")
-        image_object_numbers.append((str(image["name"]), obj_no))
+        objects[page_no - 1] = page
+        kid_refs.append(page_no)
 
-    xobjects = " ".join(f"/{name} {obj_no} 0 R" for name, obj_no in image_object_numbers)
-    resources = f"<< /Font << /F1 5 0 R /F2 6 0 R >> /XObject << {xobjects} >> >>"
-    page = (
-        f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {_num(width_pt)} {_num(height_pt)}] "
-        f"/Resources {resources} /Contents 4 0 R >>"
-    ).encode("ascii")
-    objects[2] = page
+    kids = " ".join(f"{n} 0 R" for n in kid_refs)
+    objects[pages_no - 1] = f"<< /Type /Pages /Kids [{kids}] /Count {len(kid_refs)} >>".encode("ascii")
+    objects[catalog_no - 1] = f"<< /Type /Catalog /Pages {pages_no} 0 R >>".encode("ascii")
 
     output = bytearray(b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n")
     offsets = [0]
@@ -713,25 +735,40 @@ def export_engineering_sheet_pdfs(
     exported: list[Path] = []
     view_list = list(views)
     for index, view in enumerate(view_list, start=1):
-        canvas = view["canvas"]
+        # Legacy callers pass one canvas per view -> one page, one PDF per view
+        # (unchanged behaviour). A view may instead carry "pages": a list of
+        # canvases that all belong under the same drawing suffix (e.g. one plan
+        # sheet per level group, or one elevation sheet per batch of grid
+        # lines) -> those are written as consecutive pages of a single PDF.
+        canvases = view.get("pages") or [view["canvas"]]
         view_title = view["title"]
         suffix = _safe_filename(view["suffix"]).upper()
         drawing_no = f"{drawing_number}-{suffix}"
-        pw, ph = A3_LANDSCAPE_MM                              # 420 × 297 mm
-        margin = 8.0
-        title_h = 38.0
-        view_y = title_h + margin + 5.0                       # 51 mm from bottom
-        view_h = ph - view_y - margin - 7.0                   # ~232 mm tall
-        view_w = pw - (margin + 4.0) * 2                      # ~396 mm wide
-        cx = pw / 2.0
-        pdf = PdfCanvas(pw, ph)
-        pdf.rect(margin, margin, pw - 2 * margin, ph - 2 * margin, width=0.25)
-        pdf.rect(margin + 2.0, margin + 2.0, pw - 2 * margin - 4.0, ph - 2 * margin - 4.0,
-                 color=(0.55, 0.55, 0.55), width=0.10)
-        _draw_view_canvas(pdf, canvas, margin + 4.0, view_y, view_w, view_h)
-        pdf.text(view_title.upper(), cx, view_y - 3.8, size=2.6, font="F2", align="center")
-        _draw_title_block(pdf, values, view_title, drawing_no, index, len(view_list), root)
+        page_count = len(canvases)
+        pdf_pages: list[PdfCanvas] = []
+        for page_index, canvas in enumerate(canvases, start=1):
+            pw, ph = A3_LANDSCAPE_MM                              # 420 × 297 mm
+            margin = 8.0
+            title_h = 38.0
+            view_y = title_h + margin + 5.0                       # 51 mm from bottom
+            view_h = ph - view_y - margin - 7.0                   # ~232 mm tall
+            view_w = pw - (margin + 4.0) * 2                      # ~396 mm wide
+            cx = pw / 2.0
+            pdf = PdfCanvas(pw, ph)
+            pdf.rect(margin, margin, pw - 2 * margin, ph - 2 * margin, width=0.25)
+            pdf.rect(margin + 2.0, margin + 2.0, pw - 2 * margin - 4.0, ph - 2 * margin - 4.0,
+                     color=(0.55, 0.55, 0.55), width=0.10)
+            _draw_view_canvas(pdf, canvas, margin + 4.0, view_y, view_w, view_h)
+            pdf.text(view_title.upper(), cx, view_y - 3.8, size=2.6, font="F2", align="center")
+            if page_count > 1:
+                pdf.text(f"PAGE {page_index} OF {page_count}", pw - margin - 4.0, view_y - 3.8,
+                         size=2.2, align="right")
+            # "Sheet N of M" in the title block always counts drawing *categories*
+            # (front/side/plan/3D), exactly as before multi-page support existed -
+            # it is not meant to track pages within one multi-page file.
+            _draw_title_block(pdf, values, view_title, drawing_no, index, len(view_list), root)
+            pdf_pages.append(pdf)
         path = outdir / f"{_safe_filename(drawing_no)}.pdf"
-        _write_pdf(path, pdf)
+        _write_pdf_pages(path, pdf_pages)
         exported.append(path)
     return exported

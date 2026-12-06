@@ -1261,19 +1261,54 @@ def draw_frame(canvas: Canvas, x0, y0, x1, y1):
     canvas.line((x0, y1), (x0, y0), layer="FRAME")
 
 
-def detect_radial_rings(joints, min_ring_nodes=5, radius_tol_frac=0.06):
+def _ring_has_member_connectivity(points, cx, cz, joints, members):
+    """A genuine radial/circular ring is BUILT from real circumferential members
+    connecting each angularly-adjacent pair of ring nodes (e.g. the ledgers/transoms
+    running around a tank-wrap scaffold). An ordinary rectangular frame with
+    symmetric interior features (a central ladder opening, symmetric handrail posts)
+    can produce a set of points that are coincidentally equidistant from the
+    centroid and evenly spaced in angle, with no such member anywhere - this checks
+    the one thing that actually tells the two apart: does the model really connect
+    these points round in a ring, or did the geometry just happen to land there."""
+    by_xz = {}
+    for jid, p in joints.items():
+        by_xz.setdefault((round(p[0], 3), round(p[2], 3)), set()).add(jid)
+
+    ordered = sorted(points, key=lambda p: math.atan2(p[1] - cz, p[0] - cx))
+    n = len(ordered)
+    if n < 3:
+        return False
+
+    member_pairs = {frozenset(pair) for pair in members.values()}
+    connected = 0
+    for i in range(n):
+        a_ids = by_xz.get(ordered[i], set())
+        b_ids = by_xz.get(ordered[(i + 1) % n], set())
+        if any(frozenset((a, b)) in member_pairs for a in a_ids for b in b_ids):
+            connected += 1
+
+    # Allow one missing link (e.g. an access gap in the ring) but otherwise require
+    # the ring to actually be built from members, not just coincidentally equidistant.
+    return connected >= n - 1
+
+
+def detect_radial_rings(joints, members, min_ring_nodes=5, radius_tol_frac=0.06):
     """If the plan layout (X-Z) is radial/circular - concentric rings of evenly
     spaced nodes around a shared centre, e.g. a scaffold tower erected around a
     tank - return {'center': (cx, cz), 'rings': [{'radius', 'points'}, ...],
     'bay_count', 'bay_angle_deg'}. Otherwise None (an ordinary rectangular bay
     layout), so the normal X/Z dimension chains are used unchanged.
 
-    Detected purely from joint geometry (this module has no load-case data): every
-    distinct plan (X, Z) position used anywhere in the model is grouped into radius
-    "bands" measured from the centroid of all those positions; a band only counts
-    as a genuine ring if it has enough nodes, all sitting within a tight tolerance
-    of the same radius (so an ordinary rectangle's four distinct corner-radii, which
-    are each hit by only 1-2 nodes, never qualifies).
+    Candidate rings are first found purely from joint geometry: every distinct
+    plan (X, Z) position used anywhere in the model is grouped into radius "bands"
+    measured from the centroid of all those positions; a band only counts as a
+    candidate ring if it has enough nodes, all sitting within a tight tolerance of
+    the same radius and evenly spaced in angle (so an ordinary rectangle's four
+    distinct corner-radii, which are each hit by only 1-2 nodes, never qualifies).
+    Every surviving candidate must then be confirmed against the actual STAAD
+    member connectivity (_ring_has_member_connectivity) - coordinates alone are not
+    enough, since a symmetric rectangular frame can coincidentally produce an
+    evenly-spaced, equidistant point set with no real ring of members behind it.
     """
     plan = sorted({(round(p[0], 3), round(p[2], 3)) for p in joints.values()})
     if len(plan) < min_ring_nodes:
@@ -1299,12 +1334,34 @@ def detect_radial_rings(joints, min_ring_nodes=5, radius_tol_frac=0.06):
             continue  # the centre point itself, not a ring
         if max(abs(b[0] - avg_r) for b in band) > radius_tol_frac * max(avg_r, 1.0):
             continue  # not tight enough to be a real ring
-        rings.append({'radius': avg_r, 'points': [(b[1], b[2]) for b in band]})
+        points = [(b[1], b[2]) for b in band]
+        # A rectangular grid is symmetric about its own centroid, so opposite corners/
+        # edges often land at the same radius by coincidence - but they cluster in a few
+        # tight groups (e.g. mirrored pairs near 45/135/225/315 deg) instead of ringing
+        # evenly all the way around. Require the gaps between angularly-sorted points to
+        # all be close to the uniform bay-angle a real ring would have.
+        angles = sorted(math.atan2(z - cz, x - cx) for x, z in points)
+        n = len(angles)
+        gaps = [(angles[(i + 1) % n] - angles[i]) % (2 * math.pi) for i in range(n)]
+        expected_gap = (2 * math.pi) / n
+        if max(gaps) > 2.5 * expected_gap or min(gaps) < expected_gap / 2.5:
+            continue  # gaps too uneven - points bunched, not a real ring
+        if not _ring_has_member_connectivity(points, cx, cz, joints, members):
+            continue  # no real circumferential members - coincidental geometry only
+        rings.append({'radius': avg_r, 'points': points})
 
     if not rings:
         return None
     bay_count = max(len(r['points']) for r in rings)
     if bay_count < min_ring_nodes:
+        return None
+
+    # A genuine radial/circular scaffold is BUILT from concentric rings, so the vast
+    # majority of its distinct plan positions sit on one. A rectangular grid can still
+    # throw up one accidental equal-radius, evenly-angled band (by sheer symmetry) among
+    # dozens of positions that plainly don't ring around the centre at all - reject those.
+    ring_points = sum(len(r['points']) for r in rings)
+    if ring_points < 0.3 * len(plan):
         return None
 
     return {
@@ -1470,7 +1527,7 @@ def make_view(joints, members, levels, outdir: Path, name, axis_a, axis_b):
     else:
         draw_projection(canvas, joints, members, lambda p: (p[axis_a], p[axis_b]))
 
-    radial = detect_radial_rings(joints) if (name == "plan" and axis_a == 0 and axis_b == 2) else None
+    radial = detect_radial_rings(joints, members) if (name == "plan" and axis_a == 0 and axis_b == 2) else None
 
     major_a = major_axis_values(joints, axis_a, max_values=12, min_gap=0.35)
     major_b = major_axis_values(joints, axis_b, max_values=12, min_gap=0.30 if axis_b == 1 else 0.35)

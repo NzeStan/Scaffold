@@ -234,7 +234,14 @@ class StaadParser:
                 'load_type': load_type,
                 'title': title,
                 'category': self._classify_load_case(load_type, title),
+                # True for the scaffold's own material self-weight (the STAAD SELFWEIGHT
+                # command), as opposed to a "dead"-category case that is an explicitly
+                # applied member load (e.g. equipment resting on a load-bearing scaffold).
+                # Structural signal (the SELFWEIGHT command itself), not the free-text
+                # title, so it doesn't depend on what the engineer happened to call it.
+                'is_selfweight': bool(re.search(r'(?:^|\n)\s*SELFWEIGHT\b', block, re.IGNORECASE)),
                 'member_udls': self._extract_member_udls(block),
+                'member_con_loads': self._extract_member_con_loads(block),
                 'member_trap_loads': self._extract_member_trap_loads(block),
                 'joint_loads': self._extract_joint_loads(block),
             })
@@ -291,6 +298,34 @@ class StaadParser:
             ):
                 udls.append({'direction': m.group(1).upper(), 'value': float(m.group(2)), 'members': [], 'member_text': ''})
         return udls
+
+    def _extract_member_con_loads(self, block):
+        """CON member loads: 'MEMBERS CON G?axis value [distance]' -- a concentrated
+        point load of <value> kN applied at <distance> m from the member's start joint
+        (STAAD defaults to midspan if distance is omitted). Distinct from
+        _extract_member_udls (UNI, a distributed load in kN/m) -- used when equipment
+        bears on the scaffold through a small number of point loads (e.g. skid feet)
+        rather than spread evenly over a deck."""
+        loads = []
+        line_pat = re.compile(
+            r'^[ \t]*(?P<members>(?:\d+|TO)(?:[ \t]+(?:\d+|TO))*)[ \t]+CON\s+G?(?P<axis>[XYZ])\s+'
+            r'(?P<value>[-+]?\d*\.?\d+(?:[Ee][-+]?\d+)?)'
+            r'(?:\s+(?P<dist>[-+]?\d*\.?\d+(?:[Ee][-+]?\d+)?))?\b',
+            re.IGNORECASE
+        )
+        for line in block.splitlines():
+            m = line_pat.search(line)
+            if not m:
+                continue
+            member_text = m.group('members').strip()
+            loads.append({
+                'direction': m.group('axis').upper(),
+                'value': float(m.group('value')),
+                'distance': float(m.group('dist')) if m.group('dist') else None,
+                'members': self._expand_member_refs(member_text),
+                'member_text': member_text,
+            })
+        return loads
 
     def _extract_member_trap_loads(self, block):
         """TRAP member loads: 'MEMBERS TRAP G?axis v1 v2' - a linearly-varying load from
@@ -386,6 +421,10 @@ class StaadParser:
             'platform_live_member_loads': [],
             'dead_load_cases': [],
             'dead_load_total_kn': 0.0,
+            'applied_dead_load_cases': [],
+            'applied_dead_load_total_kn': 0.0,
+            'applied_dead_member_loads': [],
+            'applied_dead_con_loads': [],
         }
 
         # Total scaffold weight: STAAD's summed vertical load for the dead-load case(s)
@@ -394,6 +433,49 @@ class StaadParser:
         res['dead_load_total_kn'] = round(sum(
             load_summaries.get(case['number'], {}).get('fy', 0.0) for case in dead_cases
         ), 3)
+
+        # Split dead-category cases into the scaffold's own self-weight (SELFWEIGHT
+        # command) and any applied dead load (e.g. equipment resting on a load-bearing
+        # scaffold's members) -- shown and used separately rather than only as a
+        # combined total. Used for the Load Bearing cover-page SAFE WORKING LOAD figure.
+        self_weight_cases = [case for case in dead_cases if case.get('is_selfweight')]
+        res['self_weight_cases'] = [case['number'] for case in self_weight_cases]
+        res['self_weight_total_kn'] = round(sum(
+            load_summaries.get(case['number'], {}).get('fy', 0.0) for case in self_weight_cases
+        ), 3)
+
+        applied_dead_cases = [case for case in dead_cases if not case.get('is_selfweight')]
+        res['applied_dead_load_cases'] = [case['number'] for case in applied_dead_cases]
+        res['applied_dead_load_total_kn'] = round(sum(
+            load_summaries.get(case['number'], {}).get('fy', 0.0) for case in applied_dead_cases
+        ), 3)
+        res['applied_dead_member_loads'] = [
+            {
+                'load_case': case['number'],
+                'title': case.get('title') or 'DL',
+                'direction': udl['direction'],
+                'value': round(abs(udl['value']), 3),
+                'members': udl.get('members', []),
+                'member_text': udl.get('member_text', ''),
+            }
+            for case in applied_dead_cases
+            for udl in case.get('member_udls', [])
+            if udl['direction'] == 'Y'
+        ]
+        res['applied_dead_con_loads'] = [
+            {
+                'load_case': case['number'],
+                'title': case.get('title') or 'DL',
+                'direction': con['direction'],
+                'value': round(abs(con['value']), 3),
+                'distance': con.get('distance'),
+                'members': con.get('members', []),
+                'member_text': con.get('member_text', ''),
+            }
+            for case in applied_dead_cases
+            for con in case.get('member_con_loads', [])
+            if con['direction'] == 'Y'
+        ]
 
         live_cases = [case for case in load_cases if case['category'] == 'platform_live']
         if live_cases:

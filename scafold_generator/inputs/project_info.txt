@@ -2,8 +2,8 @@
 # Lines starting with # are ignored. Format: KEY: value
 
 # Document
-DOCUMENT_NO:         PMS-WA-ARCO-104
-SCAFFOLD_DRAWING_NO: PMS-WA-ARCO-104
+DOCUMENT_NO:         PMS-WA-ARCO-107
+SCAFFOLD_DRAWING_NO: PMS-WA-ARCO-107
 REVISION:            0
 
 # Integrated outputs
@@ -13,11 +13,20 @@ AUTO_ENGINEERING_DRAWINGS:   yes
 ENGINEERING_DRAWING_FORMAT:  standard
 # Show the large 3D Isometric View as the last page of the PDF (default: yes)
 SHOW_3D_ISOMETRIC_PAGE:      no
+# Draw a timber sole board directly under each base plate in the 3D model (default: no)
+SHOW_SOLE_BOARD:             no
+# Draw a base plate at each base support node in the 3D model (default: yes)
+SHOW_BASE_PLATE:             yes
+# Board the working platform(s) in the 3D model (default: yes). Set to "no" for an
+# unboarded platform -- the auto-detected deck polygons are simply not drawn.
+SHOW_BOARDED_PLATFORM:       yes
+# Append the "Sole Board Reject Poster" safety page as the last page of the PDF (default: yes)
+SHOW_SOLE_BOARD_POSTER:      yes
 
 # Scaffold location and type
-LOCATION:            CHILLER
-AREA:                
-SCAFFOLD_TYPE:       Load Bearing
+LOCATION:            Train 3
+AREA:                Area D
+SCAFFOLD_TYPE:       
 RISK_LEVEL:          High
 
 # Load Intensity (SWL)
@@ -25,6 +34,22 @@ RISK_LEVEL:          High
 # Leave blank for automatic identification from STAAD LL member loads (recommended).
 LOAD_INTENSITY_KN_M2:
 CATEGORY_1_ASSURANCE_NOTE: yes
+
+# Load Bearing (SCAFFOLD_TYPE: "Load Bearing" only — ignored for every other scaffold type)
+# A load-bearing scaffold supports a fixed piece of equipment, not foot traffic, so there
+# is no BS EN 12811-1 load class to detect from. State the design load intensity directly.
+# Only used when the applied Dead Load is uniform (ignored for concentrated loading).
+LOAD_BEARING_INTENSITY_KN_M2: 7.72
+# Whether the applied Dead Load (equipment weight) is a UDL over a deck ("uniform") or
+# point loads on specific members ("concentrated", e.g. equipment resting on skid feet).
+# Leave blank for automatic detection from whether the STAAD model carries UNI or CON
+# member loads on the applied Dead Load case. Override only if that can't be trusted.
+LOAD_BEARING_LOAD_TYPE:
+# Safe Working Load (kN), shown on the cover page directly under Load Intensity.
+# Auto-computed as the total applied Dead Load (the STAAD "DEAD LOAD" case — the load the
+# equipment applies — excluding the scaffold's own SELFWEIGHT case). Leave blank for
+# automatic; override only if that computation can't be trusted.
+LOAD_BEARING_SWL_KN:
 
 # Page 2 — Reaction on Parent Structure (Ties).
 # Set to "yes" to include the full tie-by-tie reaction table as a separate calc page.
@@ -55,8 +80,8 @@ DESIGNED_BY_ID:      PMS/C3-1141
 DESIGNED_BY_NAME:    Nnamani, Ifeanyi
 VERIFIED_BY_ID:      PMS/612C
 VERIFIED_BY_NAME:    Olowo, Peter
-REVIEWED_BY_ID:      PIC/32C
-REVIEWED_BY_NAME:    Ogili, Ugochukwu 
+REVIEWED_BY_ID:      PIC/33C
+REVIEWED_BY_NAME:    Ezewoko, Joseph  
 APPROVED_BY_ID:      PIC/2
 APPROVED_BY_NAME:    Chima, Tasieobi
 CHECKED_BY_ID:       PMS/6
@@ -64,16 +89,22 @@ CHECKED_BY_NAME:     Omikunle, Akinwale
 PREPARED_BY_NAME:
 
 
+# Brief Description of Scaffold Design (cover page). Leave blank for automatic —
+# built up from PURPOSE, SCAFFOLD_TYPE, LOCATION, EQUIPMENT_NAME/TAG, WORK_ORDER and the
+# scaffold envelope dimensions below. Fill this in to take full manual control instead —
+# whatever is typed here is shown verbatim, with no auto-generation at all.
+BRIEF_DESCRIPTION:
+
 # Job details
 # Use EQUIPMENT_TAG for equipment-tagged jobs, or LINE_NUMBER for line-only jobs (no equipment
 # tag). Fill in only whichever one applies — EQUIPMENT_TAG takes precedence if both are set.
-EQUIPMENT_NAME:     
+EQUIPMENT_NAME:
 EQUIPMENT_TAG:      
 LINE_NUMBER:        
 WORK_ORDER:          
-PURPOSE:            personnel access for lighting maintenance
-STRUCTURE_ABOVE_GROUND_M: 49
-WIND_CALC_HEIGHT_M: 52
+PURPOSE:            maintenance
+STRUCTURE_ABOVE_GROUND_M: 
+WIND_CALC_HEIGHT_M: 
 DOC_LIFE:            3 Years
 
 # Deflection Check — auto-extracted from .out file SLS combination results.

@@ -84,6 +84,13 @@ BASE_PLATE_SIZE  : float = 0.150     # metres (150 mm × 150 mm footprint)
 BASE_PLATE_THICK : float = 0.012     # metres (12 mm thick)
 BASE_PLATE_COLOR : str   = "#4E5861" # dark steel
 
+# Sole boards (timber plank under the base plate, spreading the load onto the
+# ground) -- only drawn when the renderer is run with --sole-board
+SOLE_BOARD_LENGTH: float = 0.600     # metres (plank length, along X)
+SOLE_BOARD_WIDTH : float = 0.225     # metres (standard scaffold board width)
+SOLE_BOARD_THICK : float = 0.038     # metres (38 mm thick)
+SOLE_BOARD_COLOR : str   = "#8B5A2B" # timber brown
+
 # Boarded platform
 PLATFORM_THICK   : float = 0.080     # metres (80 mm board thickness)
 PLATFORM_COLOR   : str   = "#C8934A" # amber/timber
@@ -686,6 +693,40 @@ def build_base_plates(
     return merged.compute_normals(auto_orient_normals=True)
 
 
+def build_sole_boards(
+    nodes: dict[int, np.ndarray],
+    base_node_ids: list[int],
+    length: float = SOLE_BOARD_LENGTH,
+    width: float = SOLE_BOARD_WIDTH,
+    thickness: float = SOLE_BOARD_THICK,
+    plate_thick: float = BASE_PLATE_THICK,
+) -> "pv.PolyData | None":
+    """
+    Build a timber sole board directly beneath each base plate, spreading the
+    standard's point load onto the ground. Optional -- only called when the
+    renderer is run with --sole-board.
+    """
+    meshes: list[pv.PolyData] = []
+    hl, hw = length / 2.0, width / 2.0
+    for nid in base_node_ids:
+        if nid not in nodes:
+            continue
+        nx, ny, nz = float(nodes[nid][0]), float(nodes[nid][1]), float(nodes[nid][2])
+        top = ny - plate_thick
+        board = pv.Box(bounds=[
+            nx - hl,            nx + hl,
+            top - thickness,    top,
+            nz - hw,            nz + hw,
+        ])
+        meshes.append(board)
+    if not meshes:
+        return None
+    merged = meshes[0]
+    for m in meshes[1:]:
+        merged = merged.merge(m)
+    return merged.compute_normals(auto_orient_normals=True)
+
+
 # ══════════════════════════════════════════════════════════════════════════════
 # 4.  SCAFFOLD RENDERER
 # ══════════════════════════════════════════════════════════════════════════════
@@ -719,6 +760,8 @@ class ScaffoldRenderer:
         elevation_deg:    float                  = CAM_ELEVATION_DEG,
         show_interactive: bool                   = False,
         export_jpg:       bool                   = True,
+        show_sole_board:  bool                   = False,
+        show_base_plate:  bool                   = True,
     ) -> None:
         """
         Build, light, camera-position, and export the scaffold render.
@@ -739,6 +782,10 @@ class ScaffoldRenderer:
             Camera angle above the horizontal plane.
         show_interactive :
             Open the interactive PyVista viewer before exporting.
+        show_sole_board :
+            Draw a timber sole board directly beneath each base plate.
+        show_base_plate :
+            Draw a base plate at each base support node (default: True).
         export_jpg :
             Also save a JPEG alongside the PNG.
         """
@@ -767,18 +814,33 @@ class ScaffoldRenderer:
         else:
             print("    (none defined)")
 
-        print("─── Building base plate geometry ────────────────────────")
         base_plate_mesh = None
-        if self.staad.base_node_ids:
-            base_plate_mesh = build_base_plates(
-                self.staad.nodes, self.staad.base_node_ids
-            )
-            if base_plate_mesh is not None:
-                print(f"    {len(self.staad.base_node_ids)} base plate(s) built")
+        if show_base_plate:
+            print("─── Building base plate geometry ────────────────────────")
+            if self.staad.base_node_ids:
+                base_plate_mesh = build_base_plates(
+                    self.staad.nodes, self.staad.base_node_ids
+                )
+                if base_plate_mesh is not None:
+                    print(f"    {len(self.staad.base_node_ids)} base plate(s) built")
+                else:
+                    print("    (no valid base nodes found)")
             else:
-                print("    (no valid base nodes found)")
-        else:
-            print("    (no base support nodes identified)")
+                print("    (no base support nodes identified)")
+
+        sole_board_mesh = None
+        if show_sole_board:
+            print("─── Building sole board geometry ────────────────────────")
+            if self.staad.base_node_ids:
+                sole_board_mesh = build_sole_boards(
+                    self.staad.nodes, self.staad.base_node_ids
+                )
+                if sole_board_mesh is not None:
+                    print(f"    {len(self.staad.base_node_ids)} sole board(s) built")
+                else:
+                    print("    (no valid base nodes found)")
+            else:
+                print("    (no base support nodes identified)")
 
         print("─── Configuring renderer ────────────────────────────────")
         self.plotter = pv.Plotter(off_screen=True, window_size=[width, height])
@@ -821,6 +883,20 @@ class ScaffoldRenderer:
                 diffuse=DIFFUSE,
                 specular=SPECULAR_PIPE,
                 specular_power=SPECULAR_PWR,
+                show_edges=False,
+                render=False,
+            )
+
+        # ── Add sole boards ─────────────────────────────────────────────────────
+        if sole_board_mesh is not None:
+            self.plotter.add_mesh(
+                sole_board_mesh,
+                color=SOLE_BOARD_COLOR,
+                smooth_shading=True,
+                ambient=AMBIENT,
+                diffuse=DIFFUSE + 0.05,
+                specular=SPECULAR_PLAT,
+                specular_power=SPECULAR_PWR / 4,
                 show_edges=False,
                 render=False,
             )
@@ -966,6 +1042,12 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     ap.add_argument("--interactive",
                     action="store_true",
                     help="Open interactive 3D viewer before saving")
+    ap.add_argument("--sole-board",
+                    action="store_true",
+                    help="Draw a timber sole board directly beneath each base plate")
+    ap.add_argument("--no-base-plate",
+                    action="store_true",
+                    help="Do not draw a base plate at each base support node")
     ap.add_argument("--no-jpg",
                     action="store_true",
                     help="Do not export a JPEG alongside the PNG")
@@ -1010,6 +1092,8 @@ def main(argv=None):
         elevation_deg    = args.elevation,
         show_interactive = args.interactive,
         export_jpg       = not args.no_jpg,
+        show_sole_board  = args.sole_board,
+        show_base_plate  = not args.no_base_plate,
     )
 
     print("\n✓  Render complete.")

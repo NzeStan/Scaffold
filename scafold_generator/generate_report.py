@@ -83,6 +83,7 @@ OUT_DIR  = ROOT / 'output'
 PROJECT_ROOT = ROOT.parent
 RENDERER_DIR = PROJECT_ROOT / '3D Renderer'
 DRAWING_DIR  = PROJECT_ROOT / '2D_3D_GENERATOR'
+SOLE_BOARD_POSTER_PDF = PROJECT_ROOT / 'shared_assets' / 'Sole_Board_Reject_Poster.pdf'
 
 sys.path.insert(0, str(ROOT))
 from parsers.staad_parser import StaadParser
@@ -667,6 +668,166 @@ def _platform_live_workings(project, structural):
     return platforms, round(swl, 3)
 
 
+def _load_bearing_distribution_workings(project, structural):
+    """Load Distribution table for a Load Bearing scaffold -- mirrors
+    _platform_live_workings above, but sourced from the applied Dead Load
+    (equipment) member loads instead of Platform Live Load, and driven by the
+    design intensity stated directly in LOAD_BEARING_INTENSITY_KN_M2. There is
+    no BS EN 12811-1 load class to snap to here (a load-bearing deck carries no
+    foot-traffic load class), so the stated intensity is used as-is."""
+    loads = structural.get("loads", {})
+    project_intensity = _optional_float(project.get('LOAD_BEARING_INTENSITY_KN_M2')) or 0.0
+
+    member_entries = []
+    for load in loads.get("applied_dead_member_loads", []):
+        for member_id in load.get("members") or []:
+            member_entries.append({
+                "load_case": load.get("load_case"),
+                "member_id": int(member_id),
+                "line_load_kn_m": abs(float(load.get("value", 0.0))),
+                "geometry": _live_member_geometry(int(member_id), structural),
+            })
+
+    _assign_tributary_widths(member_entries)
+
+    grouped = {}
+    for entry in member_entries:
+        line_load = entry["line_load_kn_m"]
+        tributary_width = entry.get("tributary_width_m")
+        tw_display = entry.get("tributary_width_display")
+        geom = entry.get("geometry") or {}
+        y_mid = round(geom.get("y_mid", 0.0), 3) if geom else 0.0
+        axis = geom.get("axis") if geom else None
+
+        if not tributary_width:
+            tributary_width = round(line_load / project_intensity, 3) if project_intensity else 0.0
+            tw_display = _fmt_width(tributary_width)
+
+        intensity = project_intensity or (line_load / tributary_width if tributary_width else line_load)
+        role = entry.get("member_role") or "Loaded"
+        # Same grouping convention as _platform_live_workings: axis distinguishes two
+        # decks at the same elevation running in different directions.
+        key = (y_mid, axis, entry.get("load_case"), role)
+        candidate = {
+            "y_mid": y_mid,
+            "axis": axis,
+            "load_case": entry.get("load_case"),
+            "member_role": role,
+            "load_intensity_kn_m2": round(float(intensity), 3),
+            "tributary_width_m": round(float(tributary_width), 3) if tributary_width else 0.0,
+            "tributary_width_display": tw_display,
+            "line_load_kn_m": round(float(line_load), 3),
+        }
+        existing = grouped.get(key)
+        if existing is None or candidate["tributary_width_m"] > existing["tributary_width_m"]:
+            grouped[key] = candidate
+
+    all_rows = []
+    for row in grouped.values():
+        row["member_display"] = row["member_role"]
+        row["working"] = (
+            f"{_format_load_value(row['load_intensity_kn_m2'])} × "
+            f"{_fmt_width(row['tributary_width_m'])} = {_format_load_value(row['line_load_kn_m'])}"
+        )
+        all_rows.append(row)
+
+    all_rows.sort(key=lambda item: (
+        item.get("y_mid") or 0,
+        item.get("line_load_kn_m") or 0,
+        item.get("tributary_width_m") or 0,
+        item.get("member_display") or "",
+    ))
+
+    platform_levels: dict = {}
+    for row in all_rows:
+        y = row.pop("y_mid", 0.0)
+        axis = row.pop("axis", None)
+        y_key = round(float(y or 0.0), 2)
+        platform_levels.setdefault((y_key, axis), []).append(row)
+
+    platforms = []
+    for y_key, axis in sorted(platform_levels.keys(), key=lambda k: (k[0], k[1] or "")):
+        p_rows = platform_levels[(y_key, axis)]
+        p_intensity = max((r["load_intensity_kn_m2"] for r in p_rows), default=project_intensity)
+        platforms.append({
+            "elevation_m": y_key,
+            "load_intensity_kn_m2": round(p_intensity, 3),
+            "platform_label": "",
+            "rows": p_rows,
+        })
+
+    if len(platforms) > 1:
+        for i, p in enumerate(platforms, 1):
+            p["platform_label"] = f"Platform {i}"
+            if abs(p['elevation_m']) > 0.001:
+                p["platform_label"] += f"  —  Elev. {_format_number(p['elevation_m'])} m"
+
+    seen_sigs: dict = {}
+    for p in platforms:
+        sig = (
+            round(p["load_intensity_kn_m2"], 3),
+            tuple(sorted(
+                (r["member_role"], round(r["tributary_width_m"], 3), round(r["line_load_kn_m"], 3))
+                for r in p["rows"]
+            )),
+        )
+        p["also_applies_at"] = []
+        if sig not in seen_sigs:
+            seen_sigs[sig] = p
+            p["skip"] = False
+        else:
+            representative = seen_sigs[sig]
+            if p["platform_label"]:
+                label = p["platform_label"]
+            elif abs(p['elevation_m']) > 0.001:
+                label = f"Elev. {_format_number(p['elevation_m'])} m"
+            else:
+                label = "the same platform"
+            representative["also_applies_at"].append(label)
+            p["skip"] = True
+
+    return platforms
+
+
+def _format_member_list_display(members):
+    """'Member 42' / 'Members 539–542' (contiguous run) / 'Members 456, 464, 472' --
+    mirrors how the member IDs were actually listed in the STAAD CON load line, without
+    depending on that raw text (which may itself already use 'TO')."""
+    ids = sorted(set(int(m) for m in members or []))
+    if not ids:
+        return ""
+    if len(ids) == 1:
+        return f"Member {ids[0]}"
+    if ids == list(range(ids[0], ids[-1] + 1)):
+        return f"Members {ids[0]}–{ids[-1]}"
+    return "Members " + ", ".join(str(i) for i in ids)
+
+
+def _load_bearing_concentrated_workings(structural):
+    """Load Distribution table for a Load Bearing scaffold whose applied Dead Load is
+    modelled as concentrated (CON) point loads on specific members rather than a UDL
+    over a deck -- e.g. equipment resting on a few skid feet. There is no load intensity
+    or tributary width here: each row is simply the point load STAAD already applies,
+    grouped exactly as it was entered (same members, value and distance stay together)."""
+    con_loads = structural.get("loads", {}).get("applied_dead_con_loads", [])
+    rows = []
+    for load in con_loads:
+        distance = load.get("distance")
+        rows.append({
+            "member_display": _format_member_list_display(load.get("members")),
+            "distance_m": round(float(distance), 3) if distance is not None else None,
+            "point_load_kn": round(abs(float(load.get("value", 0.0))), 3),
+            "load_case": load.get("load_case"),
+            "title": load.get("title") or "DL",
+        })
+    total_kn = round(sum(
+        abs(float(load.get("value", 0.0))) * len(load.get("members") or [1])
+        for load in con_loads
+    ), 3)
+    rows.sort(key=lambda r: (-r["point_load_kn"], r["member_display"]))
+    return rows, total_kn
+
+
 # -- Trapezoidal / triangular live load (radial / tapered platform bays) --------
 
 def _trap_ring_tributary_widths(node_ids, nodes):
@@ -1009,8 +1170,10 @@ def _run_command(label, command, cwd, timeout=300):
     return True
 
 
-def _detect_platform_quads(structural):
-    """Detect boarded platform rectangles from LL GY transoms.
+def _detect_platform_quads(structural, is_load_bearing=False):
+    """Detect boarded platform rectangles from LL GY transoms (or, for a Load Bearing
+    scaffold, the applied Dead Load GY transoms -- a load-bearing deck has no LL case
+    at all, so the area actually carrying the equipment's dead load is the boarded area).
 
     Each loaded transom defines the full strip it supports.  Z-spanning transoms
     at different X positions that share the same Z-range form one front/back
@@ -1024,7 +1187,11 @@ def _detect_platform_quads(structural):
 
     ll_member_ids = set()
     for case in load_cases:
-        if case.get('category') == 'platform_live':
+        is_source_case = (
+            case.get('category') == 'dead' and not case.get('is_selfweight')
+            if is_load_bearing else case.get('category') == 'platform_live'
+        )
+        if is_source_case:
             for udl in case.get('member_udls', []):
                 if udl.get('direction', '').upper() == 'Y':
                     for mid in udl.get('members', []):
@@ -1059,6 +1226,27 @@ def _detect_platform_quads(structural):
             key = (round(min(x1, x2), 2), round(max(x1, x2), 2))
             y_x_strips.setdefault(ylevel, {}).setdefault(key, []).append(round((z1 + z2) / 2, 2))
 
+    def _merge_contiguous(strip_dict, tol=0.05):
+        """Merge touching key-ranges (lo, hi) into single combined runs, unioning their
+        position lists. A Load Bearing deck is one continuous equipment-support plate, not
+        a set of individually-boarded bays, so its many closely-spaced secondary-beam strips
+        should render as one smooth quad instead of a stack of separately-tiled strips."""
+        merged = []
+        cur_lo = cur_hi = None
+        cur_pos = []
+        for (lo, hi), positions in sorted(strip_dict.items()):
+            if cur_lo is None:
+                cur_lo, cur_hi, cur_pos = lo, hi, list(positions)
+            elif lo <= cur_hi + tol:
+                cur_hi = max(cur_hi, hi)
+                cur_pos.extend(positions)
+            else:
+                merged.append(((cur_lo, cur_hi), cur_pos))
+                cur_lo, cur_hi, cur_pos = lo, hi, list(positions)
+        if cur_lo is not None:
+            merged.append(((cur_lo, cur_hi), cur_pos))
+        return merged
+
     quads = []
     for ylevel in set(y_z_strips) | set(y_x_strips):
         # Node lookup: rounded (x, z) → node id
@@ -1068,7 +1256,9 @@ def _detect_platform_quads(structural):
                 node_xz[(round(coord[0], 1), round(coord[2], 1))] = nid
 
         # Z-spanning groups → front/back strips
-        for (z_min, z_max), x_positions in (y_z_strips.get(ylevel) or {}).items():
+        z_groups = (y_z_strips.get(ylevel) or {})
+        z_items = _merge_contiguous(z_groups) if is_load_bearing else list(z_groups.items())
+        for (z_min, z_max), x_positions in z_items:
             x0, x1_ = round(min(x_positions), 1), round(max(x_positions), 1)
             z0, z1_ = round(z_min, 1), round(z_max, 1)
             ns = [node_xz.get((x0, z0)), node_xz.get((x1_, z0)),
@@ -1077,7 +1267,9 @@ def _detect_platform_quads(structural):
                 quads.append(ns)
 
         # X-spanning groups → side strips
-        for (x_min, x_max), z_positions in (y_x_strips.get(ylevel) or {}).items():
+        x_groups = (y_x_strips.get(ylevel) or {})
+        x_items = _merge_contiguous(x_groups) if is_load_bearing else list(x_groups.items())
+        for (x_min, x_max), z_positions in x_items:
             z0, z1_ = round(min(z_positions), 1), round(max(z_positions), 1)
             x0, x1_ = round(x_min, 1), round(x_max, 1)
             ns = [node_xz.get((x0, z0)), node_xz.get((x1_, z0)),
@@ -1097,7 +1289,7 @@ def _detect_platform_quads(structural):
     return ordered
 
 
-def _detect_radial_platform_quads(structural):
+def _detect_radial_platform_quads(structural, is_load_bearing=False):
     """Boarded-platform polygons for radial/circular platforms (STAAD TRAP member
     loads on radial transoms - see _platform_live_trap_workings) - the quad (or,
     at the apex, triangle) bounded by two angularly-adjacent radial transoms within
@@ -1107,13 +1299,20 @@ def _detect_radial_platform_quads(structural):
     The renderer's platforms.txt format already accepts any simple polygon with 3+
     corner nodes (PlatformConfig / build_platform_surface), so a triangular apex bay
     needs no special handling there - just the right node list, in perimeter order.
+
+    For a Load Bearing scaffold (no LL case at all), the applied Dead Load TRAP loads
+    are used instead, same as _detect_platform_quads.
     """
     members = structural.get('members', {})
     nodes = structural.get('geometry', {}).get('nodes', {})
 
     polygons = []
     for case in structural.get('load_cases', []):
-        if case.get('category') != 'platform_live':
+        is_source_case = (
+            case.get('category') == 'dead' and not case.get('is_selfweight')
+            if is_load_bearing else case.get('category') == 'platform_live'
+        )
+        if not is_source_case:
             continue
         for trap in case.get('member_trap_loads') or []:
             if (trap.get('direction') or '').upper() != 'Y':
@@ -1157,13 +1356,14 @@ def _detect_radial_platform_quads(structural):
     return polygons
 
 
-def _write_platforms_txt(structural):
-    quads = _detect_platform_quads(structural)
-    radial = _detect_radial_platform_quads(structural)
+def _write_platforms_txt(structural, is_load_bearing=False):
+    quads = _detect_platform_quads(structural, is_load_bearing)
+    radial = _detect_radial_platform_quads(structural, is_load_bearing)
     platforms_path = RENDERER_DIR / "platforms.txt"
     all_polygons = quads + radial
     if not all_polygons:
-        print("  Platforms : no LL quads detected; keeping existing platforms.txt")
+        source = "DL" if is_load_bearing else "LL"
+        print(f"  Platforms : no {source} quads detected; keeping existing platforms.txt")
         return
     try:
         lines = ["#BOARDED_PLATFORMS:"] + [','.join(str(n) for n in q) for q in all_polygons]
@@ -1176,7 +1376,20 @@ def _write_platforms_txt(structural):
         print(f"  [WARN] Could not write platforms.txt: {exc}")
 
 
-def auto_render_3d_model(std_path):
+def _clear_platforms_txt():
+    """Empty out platforms.txt so the 3D render draws no boarded decking. Needed (not
+    just 'skip writing') because RENDERER_DIR is shared across projects/generators -- a
+    stale platforms.txt left behind by an earlier boarded run would otherwise still get
+    picked up by auto_render_3d_model()."""
+    platforms_path = RENDERER_DIR / "platforms.txt"
+    try:
+        platforms_path.write_text('', encoding='utf-8')
+        print("  Platforms : boarding disabled (SHOW_BOARDED_PLATFORM: no) -> platforms.txt cleared")
+    except Exception as exc:
+        print(f"  [WARN] Could not clear platforms.txt: {exc}")
+
+
+def auto_render_3d_model(std_path, show_sole_board=False, show_base_plate=True):
     renderer = RENDERER_DIR / "scaffold_renderer.py"
     if not renderer.exists():
         print(f"  [WARN] 3D renderer not found: {renderer}")
@@ -1191,6 +1404,10 @@ def auto_render_3d_model(std_path):
         output_path.resolve(),
         "--no-jpg",
     ]
+    if show_sole_board:
+        command.append("--sole-board")
+    if not show_base_plate:
+        command.append("--no-base-plate")
 
     platforms = RENDERER_DIR / "platforms.txt"
     try:
@@ -1476,9 +1693,9 @@ def create_landscape_image_pdf(image_path, output_pdf, title):
     return True
 
 
-def append_engineering_drawings(report_pdf, drawings, model_image_path=None):
+def append_engineering_drawings(report_pdf, drawings, model_image_path=None, poster_pdf_path=None):
     valid = [d for d in drawings if Path(d.get("path", "")).exists()]
-    if not valid:
+    if not valid and not model_image_path and not poster_pdf_path:
         return False
 
     try:
@@ -1538,6 +1755,16 @@ def append_engineering_drawings(report_pdf, drawings, model_image_path=None):
                 writer.add_outline_item("3D Isometric View - Large", start_page)
                 model_appended = True
 
+        poster_appended = False
+        if poster_pdf_path and Path(poster_pdf_path).exists():
+            start_page = len(writer.pages)
+            poster_reader = PdfReader(str(poster_pdf_path), strict=False)
+            for page in poster_reader.pages:
+                writer.add_page(page)
+            writer.add_named_destination("/sole-board-poster", start_page)
+            writer.add_outline_item("Sole Board Safety Poster", start_page)
+            poster_appended = True
+
         fixed = _direct_pdf_link_targets(writer, destinations, ArrayObject, NameObject)
 
         with open(tmp_pdf, "wb") as fout:
@@ -1548,7 +1775,8 @@ def append_engineering_drawings(report_pdf, drawings, model_image_path=None):
         except Exception:
             pass
         model_msg = "; appended large 3D model page" if model_appended else ""
-        print(f"  PDF   ->  appended {len(valid)} engineering drawing PDFs{model_msg}; repaired {fixed} internal links")
+        poster_msg = "; appended sole board safety poster" if poster_appended else ""
+        print(f"  PDF   ->  appended {len(valid)} engineering drawing PDFs{model_msg}{poster_msg}; repaired {fixed} internal links")
         return True
     except Exception as exc:
         print(f"  [WARN] Could not append engineering drawings: {exc}")
@@ -1692,6 +1920,7 @@ def main():
     # -- 1. Project info -------------------------------------------------------
     project = parse_project_info(INPUTS / 'project_info.txt')
     print(f"  Project : {project['DOCUMENT_NO']}")
+    is_load_bearing = 'LOAD BEARING' in str(project.get('SCAFFOLD_TYPE') or '').upper()
 
     structure_above_ground = _optional_float(project.get('STRUCTURE_ABOVE_GROUND_M'))
     if project.get('STRUCTURE_ABOVE_GROUND_M', '').strip() and structure_above_ground is None:
@@ -1717,8 +1946,15 @@ def main():
     )
 
     if not args.skip_3d_render and _bool_setting(project.get("AUTO_RENDER_3D_MODEL"), True):
-        _write_platforms_txt(structural)
-        auto_render_3d_model(std_path)
+        if _bool_setting(project.get("SHOW_BOARDED_PLATFORM"), True):
+            _write_platforms_txt(structural, is_load_bearing)
+        else:
+            _clear_platforms_txt()
+        auto_render_3d_model(
+            std_path,
+            show_sole_board=_bool_setting(project.get("SHOW_SOLE_BOARD"), False),
+            show_base_plate=_bool_setting(project.get("SHOW_BASE_PLATE"), True),
+        )
 
     engineering_drawings = []
     if (
@@ -1753,14 +1989,26 @@ def main():
 
     # One diagram per LL / handrail load case: LL, LL-1, LL-2 ... (image files
     # load_platform_live.png, load_platform_live_1.png, load_platform_live_2.png ...)
+    # A Load Bearing scaffold has no LL or handrail case at all -- its diagrams are just
+    # the applied Dead Load (the equipment's own weight) plus wind X/Z (added separately,
+    # below, only when the model actually has wind load cases).
     load_diagrams = []
-    for category, base, name, caption in (
+    diagram_defs = (
+        ('dead', 'load_dead_load', 'Dead Load', 'Dead Load (DL)'),
+    ) if is_load_bearing else (
         ('platform_live', 'load_platform_live', 'Platform Live Load', 'Live Load (LL)'),
         ('handrail_x',    'load_handrail_x',    'Handrail X',         'Handrail Load X (HLX)'),
         ('handrail_z',    'load_handrail_z',    'Handrail Z',         'Handrail Load Z (HLZ)'),
-    ):
-        count = sum(1 for c in structural['load_cases'] if c['category'] == category)
-        if category == 'platform_live':
+    )
+    for category, base, name, caption in diagram_defs:
+        if category == 'dead':
+            count = sum(
+                1 for c in structural['load_cases']
+                if c['category'] == 'dead' and not c.get('is_selfweight')
+            )
+        else:
+            count = sum(1 for c in structural['load_cases'] if c['category'] == category)
+        if category in ('platform_live', 'dead'):
             count = max(1, count)
         for i in range(count):
             key = base if i == 0 else f'{base}_{i}'
@@ -1798,16 +2046,70 @@ def main():
     trap_live_bays, trap_swl_kn_m2 = _platform_live_trap_workings(project, structural)
     structural['platform_live_workings'] = platform_live_workings
     structural['trap_live_bays'] = trap_live_bays
+
+    # Load Bearing: the applied Dead Load can be modelled either as a UDL over a deck
+    # (uniform) or as point loads on specific members (concentrated, e.g. equipment
+    # resting on a few skid feet) -- auto-detected from which kind of member load the
+    # STAAD model actually carries, overridable via LOAD_BEARING_LOAD_TYPE ("uniform" /
+    # "concentrated") if that can't be trusted.
+    load_type_override = str(project.get('LOAD_BEARING_LOAD_TYPE') or '').strip().upper()
+    is_load_bearing_concentrated = False
+    load_bearing_concentrated_loads = []
+    load_bearing_concentrated_total_kn = 0.0
+    if is_load_bearing:
+        has_con = bool(ld.get('applied_dead_con_loads'))
+        has_udl = bool(ld.get('applied_dead_member_loads'))
+        if load_type_override.startswith('CONC'):
+            is_load_bearing_concentrated = True
+        elif load_type_override.startswith('UNIF'):
+            is_load_bearing_concentrated = False
+        else:
+            is_load_bearing_concentrated = has_con and not has_udl
+        if is_load_bearing_concentrated:
+            load_bearing_concentrated_loads, load_bearing_concentrated_total_kn = (
+                _load_bearing_concentrated_workings(structural)
+            )
+
+    structural['load_bearing_distribution'] = (
+        _load_bearing_distribution_workings(project, structural)
+        if is_load_bearing and not is_load_bearing_concentrated else []
+    )
+    structural['load_bearing_concentrated_loads'] = load_bearing_concentrated_loads
+    structural['load_bearing_concentrated_total_kn'] = load_bearing_concentrated_total_kn
     if trap_live_bays:
         diameter = _radial_outer_diameter(structural)
         if diameter:
             structural['dimension_display'] = f"{_format_number(diameter)}m dia. x {_format_number(geom['height'])}m"
             structural['dimension_label'] = "(diameter x height)"
     swl_kn_m2 = max(swl_kn_m2, trap_swl_kn_m2)
+
+    # Load Bearing: supports a fixed piece of equipment, not foot traffic, so there is no
+    # BS EN 12811-1 load class to auto-detect from LL -- the engineer states the design
+    # load intensity directly in project_info.txt. The Safe Working Load (kN, shown on
+    # the cover page directly under Load Intensity) is auto-computed as the total applied
+    # Dead Load (the equipment's own weight on the structure), excluding the scaffold's
+    # own SELFWEIGHT case -- overridable via LOAD_BEARING_SWL_KN if that can't be trusted.
+    load_bearing_swl_kn = None
+    load_bearing_swl_kg = None
+    load_bearing_static_weight_kn = None
+    load_bearing_static_weight_kg = None
+    if is_load_bearing:
+        swl_kn_m2 = _optional_float(project.get('LOAD_BEARING_INTENSITY_KN_M2')) or 0.0
+        override_swl = _optional_float(project.get('LOAD_BEARING_SWL_KN'))
+        load_bearing_swl_kn = round(
+            override_swl if override_swl is not None else ld.get('applied_dead_load_total_kn', 0.0), 3
+        )
+        load_bearing_swl_kg = round(load_bearing_swl_kn * 1000 / 9.81, 0)
+        # The applied Dead Load already carries a 25% allowance (same convention as the
+        # Hanging-scaffold chain hoist load) -- back-calculate the static weight it came from.
+        load_bearing_static_weight_kn = round(load_bearing_swl_kn / 1.25, 3)
+        load_bearing_static_weight_kg = round(load_bearing_static_weight_kn * 1000 / 9.81, 0)
+
     structural['swl_kn_m2'] = swl_kn_m2
     structural['swl_display'] = _format_load_value(swl_kn_m2)
-    structural['swl_load_class'] = _load_class_for_intensity(swl_kn_m2)
-    structural['brief_description'] = _brief_description(
+    structural['swl_load_class'] = None if is_load_bearing else _load_class_for_intensity(swl_kn_m2)
+    manual_brief_description = str(project.get('BRIEF_DESCRIPTION') or '').strip()
+    structural['brief_description'] = manual_brief_description or _brief_description(
         project,
         structural,
         _format_number(structure_above_ground),
@@ -2015,13 +2317,30 @@ def main():
         uls_rows.append({'member': mid, 'axial': round(abs_v, 3), 'node': node, 'lc': lc})
     uls_rows.sort(key=lambda r: r['axial'], reverse=True)
 
-    best = uls_rows[0]
-    auto_axial, auto_axial_member = best['axial'], best['member']
-    top_axial_members = uls_rows[:30]
-
     # Manual override (mirrors the deflection-check pattern): auto-computed above from
     # the STAAD output; override only if that computation can't be trusted for a project.
     override_axial = _optional_float(project.get('MAX_AXIAL_KN'))
+
+    if not uls_rows and override_axial is None:
+        print("  [ERROR] Connection Stability Check: no per-member axial forces found in")
+        print("          the STAAD output file, so the coupler check can't be auto-computed.")
+        if not member_forces:
+            print("          'MEMBER END FORCES' results are missing entirely -- the STAAD")
+            print("          analysis commands need 'PRINT MEMBER FORCES ALL' (or similar)")
+            print("          before PERFORM ANALYSIS, then re-run STAAD and update staad_output.txt.")
+        else:
+            print("          No horizontal member had a result under a ULS load combination.")
+        print("          Alternatively, fill in MAX_AXIAL_KN (and MAX_AXIAL_MEMBER /")
+        print("          MAX_AXIAL_NODE / MAX_AXIAL_LC) directly in project_info.txt.")
+        sys.exit(1)
+
+    if uls_rows:
+        best = uls_rows[0]
+        auto_axial, auto_axial_member = best['axial'], best['member']
+        top_axial_members = uls_rows[:30]
+    else:
+        auto_axial, auto_axial_member = 0.0, None
+        top_axial_members = []
     if override_axial is not None:
         auto_axial        = override_axial
         override_member   = _optional_float(project.get('MAX_AXIAL_MEMBER'))
@@ -2144,6 +2463,12 @@ def main():
         signatory_rows = signatory_rows,
         has_any_signatory_id = has_any_signatory_id,
         show_frictional_resistance = show_frictional_resistance,
+        is_load_bearing     = is_load_bearing,
+        is_load_bearing_concentrated = is_load_bearing_concentrated,
+        load_bearing_swl_kn = load_bearing_swl_kn,
+        load_bearing_swl_kg = load_bearing_swl_kg,
+        load_bearing_static_weight_kn = load_bearing_static_weight_kn,
+        load_bearing_static_weight_kg = load_bearing_static_weight_kg,
         show_tie_reactions = show_tie_reactions,
         tie_sum_fx        = tie_sum_fx,
         tie_sum_fz        = tie_sum_fz,
@@ -2235,8 +2560,10 @@ def main():
         place_attachments(pdf_path, attachments)
         show_3d_iso = _bool_setting(project.get("SHOW_3D_ISOMETRIC_PAGE"), True)
         model_img = find_image_file('3d_model') if show_3d_iso else None
-        if engineering_drawings or model_img:
-            append_engineering_drawings(pdf_path, engineering_drawings, model_img)
+        show_sole_board_poster = _bool_setting(project.get("SHOW_SOLE_BOARD_POSTER"), True)
+        poster_pdf = SOLE_BOARD_POSTER_PDF if (show_sole_board_poster and SOLE_BOARD_POSTER_PDF.exists()) else None
+        if engineering_drawings or model_img or poster_pdf:
+            append_engineering_drawings(pdf_path, engineering_drawings, model_img, poster_pdf)
         else:
             repair_pdf_links(pdf_path)
 

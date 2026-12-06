@@ -1,19 +1,27 @@
 """
 generate_scaffold_grid_dxf.py
-Professional gridline-based scaffold drawing generator.
+Gridline-dimensioned scaffold drawing generator (letters/numbers/levels,
+dimension chains, tie markers) - implements the behaviour described in
+STAAD_Grid_Dimensioning_Prompt.md: grid detection from merged standard
+coverage, lift-level detection from merged horizontal coverage, plan views
+grouped into consecutive "TYPICAL FOR LEVEL ..." runs, one elevation view per
+*every* main grid line (grouped only when truly identical), full dimension
+chains with an assert-sum self-check, and a compass/orientation CONFIG.
 
-Outputs four DXF files in dxf_output/:
-  scaffold_grid_plans.dxf  -- plan view at each structural level, tiled
-  scaffold_grid_front.dxf  -- front elevation (X-Y) with gridlines
-  scaffold_grid_side.dxf   -- side elevation (Z-Y) with gridlines
-  scaffold_grid_3d.dxf     -- isometric 3D with grid-origin marker
+Outputs (same four-file contract as generate_scaffold_dxf.py, so either
+script can be selected by ENGINEERING_DRAWING_FORMAT without changing the
+report pipeline):
+  dxf_output/scaffold_grid_plans.dxf / _front.dxf / _side.dxf / _3d.dxf
+  pdf_output/{DRAWING_NO}-PLAN-VIEW.pdf / -FRONT-VIEW.pdf / -SIDE-VIEW.pdf / -3D-VIEW.pdf
+Each PDF may now contain several pages (one per plan-level group, or one per
+batch of up to CONFIG["ELEV_PER_SHEET"] grid-line elevations) - the filename
+stays fixed so generate_report.py's collect_engineering_drawings() still
+finds exactly one PDF per view category.
 
-Also outputs four A4 landscape engineering-sheet PDFs in pdf_output/.
-
-Gridline convention:
-  X axis  ->  lettered columns  A, B, C ...
-  Z axis  ->  numbered rows     1, 2, 3 ...
-  Y axis  ->  levels            L1, L2, L3 ...
+Gridline convention (defaults, all overridable in CONFIG below):
+  X axis  ->  lettered columns  A, B, C ...   (EAST -> WEST by default)
+  Z axis  ->  numbered rows     1, 2, 3 ...   (SOUTH -> NORTH by default)
+  Y axis  ->  levels            BASE, EL0, EL1 ...
 
 Usage:
   py generate_scaffold_grid_dxf.py [staad_file.txt]
@@ -36,25 +44,80 @@ try:
 except ImportError:
     ezdxf = units = TextEntityAlignment = None
 
-# ── constants ─────────────────────────────────────────────────────────────────
-SCALE        = 1000
-GAP          = 0.06
-BR           = 0.12
-TH           = 0.09
-TH_SM        = 0.07
-ARROW_SZ     = 0.06
-DIM_CHAIN    = 0.38
-DIM_TOTAL    = 0.62
-BUBBLE_OFF   = 0.92
-DIM_TEXT_OFF = 0.17
-PLANS_PER_ROW = 3
+# ── CONFIG - every tunable value lives here ──────────────────────────────────
+CONFIG = {
+    # geometry / drawing scale (model units are metres; SCALE converts to mm on save)
+    "SCALE": 1000,
+    "GAP": 0.06,
+    "BUBBLE_RADIUS": 0.12,
+    "TEXT_H": 0.09,
+    "TEXT_H_SMALL": 0.07,
+    "ARROW_SIZE": 0.06,
+    "DIM_CHAIN_OFFSET": 0.38,
+    "DIM_TOTAL_OFFSET": 0.62,
+    "BUBBLE_OFFSET": 0.92,
+    "DIM_TEXT_OFFSET": 0.17,
+    "TIE_MARK_SIZE": 0.12,
+    "STANDARD_DOT_RADIUS": 0.035,
+    "TALL_ELEVATION_HEIGHT": 10.0,   # lie a structure taller than this on its side when drawn radial
+
+    # parsing / grid-detection tolerances (metres)
+    "TOL": 0.01,
+    "MIN_STD_LEN": 0.5,          # merged vertical run that counts as "a standard stands here"
+    "MIN_STD_PER_LINE": 2,       # standards sharing a coordinate before it's a main grid line
+    "MAIN_LINE_DENSITY_FRACTION": 0.55,  # share of the other axis's lines a real grid line must touch
+    "LIFT_FRACTION": 0.4,        # elevation kept as a lift level if total horiz. length >= this * max
+
+    # orientation / compass (see spec section 6)
+    "COMPASS": {"+X": "WEST", "-X": "EAST", "+Z": "NORTH", "-Z": "SOUTH"},
+    "PLAN_TOP": "SOUTH",          # which compass word is drawn at the top of the plan
+    "LETTER_AXIS": "X",           # letters run along X, numbers along the other axis
+    "FRONT_FROM": "SOUTH",        # front elevations: fixed Z (numbers), viewed from here looking across
+    "SIDE_FROM": "EAST",          # side elevations: fixed X (letters), viewed from here looking across
+    "SHOW_PLANT_NORTH_ARROW": True,
+    "SKIP_LETTERS": "",           # e.g. "IO" to skip I and O
+
+    # what to draw / how to group
+    "SHOW_LINES_WITHOUT_STANDARDS": False,
+    "SHOW_SECONDARY_DIMENSIONS": False,
+    "ELEV_PER_SHEET": 4,
+    "STRUCTURE_LABEL": "SCAFFOLD",  # e.g. set to "TOWER SCAFFOLD" for a tower-specific title
+
+    # style
+    "PIPE_COLOR": 1,
+    "DIM_COLOR": 5,
+    "BUBBLE_COLOR": 1,
+    "TIE_COLOR": 6,
+    "STANDARD_COLOR": 7,
+}
+
+# flat aliases used throughout the drawing code below (kept short on purpose)
+SCALE        = CONFIG["SCALE"]
+GAP          = CONFIG["GAP"]
+BR           = CONFIG["BUBBLE_RADIUS"]
+TH           = CONFIG["TEXT_H"]
+TH_SM        = CONFIG["TEXT_H_SMALL"]
+ARROW_SZ     = CONFIG["ARROW_SIZE"]
+DIM_CHAIN    = CONFIG["DIM_CHAIN_OFFSET"]
+DIM_TOTAL    = CONFIG["DIM_TOTAL_OFFSET"]
+BUBBLE_OFF   = CONFIG["BUBBLE_OFFSET"]
+DIM_TEXT_OFF = CONFIG["DIM_TEXT_OFFSET"]
+TIE_MARK_SZ  = CONFIG["TIE_MARK_SIZE"]
+STD_DOT_R    = CONFIG["STANDARD_DOT_RADIUS"]
+TALL_ELEVATION_HEIGHT = CONFIG["TALL_ELEVATION_HEIGHT"]
+TOL              = CONFIG["TOL"]
+MIN_STD_LEN      = CONFIG["MIN_STD_LEN"]
+MIN_STD_PER_LINE = CONFIG["MIN_STD_PER_LINE"]
+LIFT_FRACTION    = CONFIG["LIFT_FRACTION"]
+
 OUTPUT_DIR   = Path("dxf_output")
 DEFAULT_INPUT = Path("staad_input.txt")
 
-PIPE_COLOR = 1
-DIM_COLOR = 5
-BUBBLE_COLOR = 1
-TIE_COLOR = 6
+PIPE_COLOR = CONFIG["PIPE_COLOR"]
+DIM_COLOR = CONFIG["DIM_COLOR"]
+BUBBLE_COLOR = CONFIG["BUBBLE_COLOR"]
+TIE_COLOR = CONFIG["TIE_COLOR"]
+STANDARD_COLOR = CONFIG["STANDARD_COLOR"]
 
 LAYER_COLOR  = {
     "PIPES": PIPE_COLOR,
@@ -62,123 +125,25 @@ LAYER_COLOR  = {
     "DIMENSION": DIM_COLOR,
     "BUBBLE": BUBBLE_COLOR,
     "TIE": TIE_COLOR,
+    "STANDARD": STANDARD_COLOR,
 }
 
 NUMBER = re.compile(r"[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[Ee][-+]?\d+)?")
 
-# ── embedded sample ───────────────────────────────────────────────────────────
+# ── embedded sample (tiny fallback structure so the script never hard-fails
+#    with no input at all - see load_input()) ────────────────────────────────
 DATA = r"""
 JOINT COORDINATES
-1 0 0 0; 2 1.28 0 0; 3 2.72001 0 0; 4 4.00001 0 0; 5 4.00001 0 2;
-6 4.00001 0 4.00001; 7 2.72001 0 4.00001; 8 1.28 0 4.00001; 9 0 0 4.00001;
-10 0 0 2; 11 1.28 0 2; 12 2.72001 0 2; 13 0 0.300001 0; 14 1.28 0.300001 0;
-15 2.72001 0.300001 0; 16 4.00001 0.300001 0; 17 4.00001 0.300001 2;
-18 4.00001 0.300001 4.00001; 19 2.72001 0.300001 4.00001;
-20 1.28 0.300001 4.00001; 21 0 0.300001 4.00001; 22 0 0.300001 2;
-23 1.28 0.300001 2; 24 2.72001 0.300001 2; 25 0 1.24468 0; 26 1.28 1.24468 0;
-27 2.72001 1.24468 0; 28 4.00001 1.24468 0; 29 0 2.42554 0; 30 1.28 2.42554 0;
-31 2.72001 2.42554 0; 32 4.00001 2.42554 0; 33 0 3.60639 0; 34 1.28 3.60639 0;
-35 2.72001 3.60639 0; 36 4.00001 3.60639 0; 37 4.00001 1.24468 4.00001;
-38 2.72001 1.24468 4.00001; 39 1.28 1.24468 4.00001; 40 0 1.24468 4.00001;
-41 4.00001 2.42554 4.00001; 42 2.72001 2.42554 4.00001;
-43 1.28 2.42554 4.00001; 44 0 2.42554 4.00001; 45 4.00001 3.60639 4.00001;
-46 2.72001 3.60639 4.00001; 47 1.28 3.60639 4.00001; 48 0 3.60639 4.00001;
-49 4.00001 4.00001 4.00001; 50 2.72001 4.00001 4.00001;
-51 1.28 4.00001 4.00001; 52 0 4.00001 4.00001; 53 0 3.21277 0;
-54 1.28 3.21277 0; 55 2.72001 3.21277 0; 56 4.00001 3.21277 0;
-57 4.00001 1.24468 2; 58 0 1.24468 2; 59 4.00001 2.42554 2; 60 0 2.42554 2;
-61 4.00001 3.8032 2; 62 2.72001 3.8032 2; 63 1.28 3.8032 2; 64 0 3.8032 2;
-65 0 3.40958 2; 66 1.28 3.40958 2; 67 2.72001 3.40958 2; 68 4.00001 3.40958 2;
-69 0 0.851064 0; 70 1.28 0.851064 0; 71 2.72001 0.851064 0;
-72 4.00001 0.851064 0; 73 4.00001 0.851064 2; 74 4.00001 0.851064 4.00001;
-75 2.72001 0.851064 4.00001; 76 1.28 0.851064 4.00001; 77 0 0.851064 4.00001;
-78 0 0.851064 2; 79 1.28 0.851064 2; 80 2.72001 0.851064 2;
-81 0.400001 1.24468 0; 82 0.400001 1.24468 4.00001; 83 0.400001 1.24468 2;
-84 1.28 1.24468 0.500001; 85 2.72001 1.24468 0.500001;
-86 4.00001 1.24468 0.500001; 87 0.400001 1.24468 0.500001;
-88 3.60001 1.24468 4.00001; 89 3.60001 1.24468 2; 90 3.60001 1.24468 0.500001;
-91 2.72001 1.24468 3.50001; 92 1.28 1.24468 3.50001;
-93 0.400001 1.24468 3.50001; 94 3.60001 1.24468 3.50001;
-95 0.400001 0.851064 2; 96 1.28 0.851064 0.500001;
-97 2.72001 0.851064 0.500001; 98 0.400001 0.851064 0.500001;
-99 3.60001 0.851064 2; 100 3.60001 0.851064 0.500001;
-101 2.72001 0.851064 3.50001; 102 1.28 0.851064 3.50001;
-103 0.400001 0.851064 3.50001; 104 3.60001 0.851064 3.50001;
-105 2.72001 2.81916 4.00001; 106 1.28 2.81916 4.00001;
-107 2.72001 3.97071 3.70232; 108 1.28 3.97071 3.70232;
-109 2.72001 3.77391 1.70232; 110 1.28 3.77391 1.70232;
-111 2.72001 3.94142 3.40464; 112 1.28 3.94142 3.40464;
-113 2.72001 3.74461 1.40464; 114 1.28 3.74461 1.40464;
-115 2.72001 3.91213 3.10696; 116 1.28 3.91213 3.10696;
-117 2.72001 3.71532 1.10695; 118 1.28 3.71532 1.10695;
-119 2.72001 3.88284 2.80927; 120 1.28 3.88284 2.80927;
-121 2.72001 3.68603 0.80927; 122 1.28 3.68603 0.80927;
-123 2.72001 3.85354 2.51159; 124 1.28 3.85354 2.51159;
-125 2.72001 3.65673 0.511587; 126 1.28 3.65673 0.511587;
-127 2.72001 3.82425 2.21391; 128 1.28 3.82425 2.21391;
-129 2.72001 3.62744 0.213904; 130 1.28 3.62744 0.213904; 131 1.28 3.32299 0;
-132 2.72001 3.32299 0; 133 2.72001 3.7166 4.00001; 134 1.28 3.7166 4.00001;
-135 2.72001 3.5198 2; 136 1.28 3.5198 2; 137 2.72001 3.68731 3.70232;
-138 1.28 3.68731 3.70232; 139 2.72001 3.4905 1.70232; 140 1.28 3.4905 1.70232;
-141 2.72001 3.65802 3.40464; 142 1.28 3.65802 3.40464;
-143 2.72001 3.46121 1.40464; 144 1.28 3.46121 1.40464;
-145 2.72001 3.62872 3.10696; 146 1.28 3.62872 3.10696;
-147 2.72001 3.43192 1.10695; 148 1.28 3.43192 1.10695;
-149 2.72001 3.59943 2.80927; 150 1.28 3.59943 2.80927;
-151 2.72001 3.40262 0.80927; 152 1.28 3.40262 0.80927;
-153 2.72001 3.57014 2.51159; 154 1.28 3.57014 2.51159;
-155 2.72001 3.37333 0.511587; 156 1.28 3.37333 0.511587;
-157 2.72001 3.54085 2.21391; 158 1.28 3.54085 2.21391;
-159 2.72001 3.34404 0.213904; 160 1.28 3.34404 0.213904; 161 2.72001 0 5.50001;
-162 1.28 0 5.50001; 163 2.72001 0.457448 4.00001; 164 1.28 0.457448 4.00001;
-167 2.72001 0 5.00001; 168 1.28 0 5.00001; 171 2.72001 0.300001 5.50001;
-172 1.28 0.300001 5.50001; 173 2.72001 0.300001 5.00001;
-174 1.28 0.300001 5.00001; 175 2.72001 0.536171 5.00001;
-176 1.28 0.536171 5.00001; 177 2.72001 0.536171 4.50001;
-178 1.28 0.536171 4.50001; 179 2.72001 0.772342 4.50001;
-180 1.28 0.772342 4.50001; 181 2.72001 0.772342 4.00001;
-182 1.28 0.772342 4.00001; 183 2.72001 0 4.50001; 184 1.28 0 4.50001;
-185 2.72001 0.693619 5.50001; 186 1.28 0.693619 5.50001;
-187 2.72001 1.08723 5.50001; 188 1.28 1.08723 5.50001;
-189 2.72001 1.6383 4.00001; 190 1.28 1.6383 4.00001;
+1 0 0 0; 2 4 0 0; 3 4 0 4; 4 0 0 4;
+5 0 1.7 0; 6 4 1.7 0; 7 4 1.7 4; 8 0 1.7 4;
+9 0 3.7 0; 10 4 3.7 0; 11 4 3.7 4; 12 0 3.7 4;
 MEMBER INCIDENCES
-18 1 13; 19 2 14; 20 3 15; 21 4 16; 22 5 17; 23 6 18; 24 7 19; 25 8 20;
-26 9 21; 27 10 22; 28 11 23; 29 12 24; 30 13 14; 31 14 15; 32 15 16; 33 16 17;
-34 17 18; 35 18 19; 36 19 20; 37 20 21; 38 21 22; 39 22 13; 40 22 23; 41 23 24;
-42 24 17; 43 24 19; 44 24 15; 45 20 23; 46 23 14; 47 13 69; 48 14 70; 49 15 71;
-50 16 72; 51 25 81; 52 26 27; 53 27 28; 54 25 29; 55 26 30; 56 27 31; 57 28 32;
-58 29 30; 59 30 31; 60 31 32; 61 29 53; 62 30 54; 63 31 55; 64 32 56; 65 33 34;
-66 34 35; 67 35 36; 68 18 74; 69 19 163; 70 20 164; 71 21 77; 72 37 88;
-74 39 82; 75 37 41; 76 38 189; 77 39 190; 78 40 44; 79 41 42; 81 43 44;
-82 41 45; 83 42 105; 84 43 106; 85 44 48; 86 45 46; 87 46 47; 88 47 48;
-89 45 49; 90 46 133; 91 47 134; 92 48 52; 93 49 50; 94 50 51; 95 51 52;
-96 49 61; 97 50 107; 98 51 108; 99 52 64; 100 53 33; 101 54 131; 102 55 132;
-103 56 36; 104 53 54; 105 54 55; 106 55 56; 107 53 65; 110 56 68; 111 17 73;
-112 22 78; 113 28 86; 114 57 37; 115 40 58; 116 58 25; 117 32 59; 118 59 41;
-119 44 60; 120 60 29; 121 60 58; 122 59 57; 123 61 36; 124 62 109; 125 63 110;
-126 64 33; 127 65 48; 130 68 45; 131 64 65; 132 65 60; 133 63 136; 134 62 135;
-135 61 68; 136 68 59; 137 64 63; 138 65 66; 139 66 67; 140 63 62; 141 67 68;
-142 62 61; 143 69 25; 144 70 26; 145 71 27; 146 72 28; 147 73 57; 148 74 37;
-149 75 38; 150 76 39; 151 77 40; 152 78 58; 153 69 70; 154 70 71; 155 71 72;
-156 72 73; 157 73 74; 158 74 75; 159 75 76; 160 76 77; 161 77 78; 162 78 69;
-163 78 95; 164 79 80; 165 80 99; 166 80 101; 167 80 97; 168 76 102; 169 79 96;
-170 79 23; 171 80 24; 172 81 26; 173 82 40; 174 58 83; 175 82 93; 176 83 87;
-177 26 84; 178 27 85; 179 86 57; 180 87 81; 181 84 85; 182 85 90; 183 87 84;
-184 88 38; 185 57 89; 186 90 86; 187 89 94; 188 90 89; 189 38 91; 190 39 92;
-191 93 83; 192 94 88; 193 92 93; 194 94 91; 195 95 79; 196 83 95; 197 96 70;
-198 84 96; 199 97 71; 200 85 97; 201 87 98; 202 99 73; 203 89 99; 204 90 100;
-205 101 75; 206 91 101; 207 102 79; 208 92 102; 209 93 103; 210 94 104;
-211 105 46; 212 106 47; 213 105 106; 214 46 106; 215 43 48; 216 43 40;
-218 46 41; 219 41 38; 220 38 6; 221 40 8; 222 65 29; 223 29 58; 224 58 1;
-225 48 60; 226 60 40; 227 40 10; 228 56 59; 229 59 28; 230 28 17; 231 68 41;
-232 41 57; 233 57 18; 234 54 29; 235 29 26; 236 26 1; 237 56 31; 238 31 28;
-239 28 3; 344 163 181; 345 7 163; 346 164 182; 347 8 164; 348 161 171;
-349 162 172; 354 167 173; 355 168 174; 360 172 171; 362 171 173; 364 172 174;
-365 174 173; 366 173 175; 367 174 176; 368 176 175; 369 175 177; 370 176 178;
-371 178 177; 372 177 179; 373 178 180; 374 180 179; 375 181 75; 376 179 181;
-377 182 76; 378 180 182; 380 177 183; 382 178 184; 383 171 185; 384 172 186;
-385 185 187; 386 186 188; 387 189 42; 388 190 43; 389 189 187; 390 38 185;
-391 190 188; 392 39 186;
+1 1 5; 2 2 6; 3 3 7; 4 4 8;
+5 5 9; 6 6 10; 7 7 11; 8 8 12;
+9 5 6; 10 6 7; 11 7 8; 12 8 5;
+13 9 10; 14 10 11; 15 11 12; 16 12 9;
+SUPPORTS
+1 2 3 4 FIXED
 """
 
 
@@ -222,6 +187,12 @@ def parse_staad(text):
             mid = int(toks[i]); a, b = int(toks[i+1]), int(toks[i+2])
             members[mid] = (a, b); i += 3
         except (ValueError, IndexError): i += 1
+
+    for kw in ("REPEAT ALL", "REPEAT"):
+        if kw in text.upper():
+            print(f"  [WARN] STAAD '{kw}' generation command found - this script does not expand it; "
+                  f"the drawing may be missing members/joints it would have generated.")
+            break
 
     return joints, members, parse_supports(text)
 
@@ -430,6 +401,7 @@ def _save_plain(canvas, path):
         f"0\nLAYER\n2\nDIMENSION\n70\n0\n62\n{DIM_COLOR}\n6\nCONTINUOUS\n"
         f"0\nLAYER\n2\nBUBBLE\n70\n0\n62\n{BUBBLE_COLOR}\n6\nCONTINUOUS\n"
         f"0\nLAYER\n2\nTIE\n70\n0\n62\n{TIE_COLOR}\n6\nCONTINUOUS\n"
+        f"0\nLAYER\n2\nSTANDARD\n70\n0\n62\n{STANDARD_COLOR}\n6\nCONTINUOUS\n"
         "0\nENDTAB\n0\nENDSEC\n"
         "0\nSECTION\n2\nENTITIES\n"
     ]
@@ -450,8 +422,45 @@ def _save_plain(canvas, path):
     path.write_text("\n".join(out)+"\n", encoding="ascii")
 
 
-# ── grid analysis ─────────────────────────────────────────────────────────────
+# ── member classification (spec section 2) ────────────────────────────────────
+def classify_direction(pa, pb, tol=TOL):
+    """V / HX / HZ / DX / DZ / OTHER - see spec section 2. Never used to decide
+    whether to DRAW a member (everything is still drawn); only used to decide
+    whether a member counts toward standards / grid lines / lift levels."""
+    dx = abs(pa[0] - pb[0]); dy = abs(pa[1] - pb[1]); dz = abs(pa[2] - pb[2])
+    if dx <= tol and dz <= tol and dy > tol:
+        return "V"
+    if dy <= tol and dz <= tol and dx > tol:
+        return "HX"
+    if dy <= tol and dx <= tol and dz > tol:
+        return "HZ"
+    if dz <= tol and dx > tol and dy > tol:
+        return "DX"
+    if dx <= tol and dz > tol and dy > tol:
+        return "DZ"
+    return "OTHER"
+
+
+def merge_intervals(intervals, tol=TOL):
+    """Sort and join any (lo, hi) intervals that touch or overlap within tol -
+    turns many split member pieces (ladder-beam splits etc.) into continuous
+    coverage runs. See spec section 2."""
+    if not intervals:
+        return []
+    ivs = sorted((min(a, b), max(a, b)) for a, b in intervals)
+    merged = [list(ivs[0])]
+    for lo, hi in ivs[1:]:
+        if lo <= merged[-1][1] + tol:
+            merged[-1][1] = max(merged[-1][1], hi)
+        else:
+            merged.append([lo, hi])
+    return [(lo, hi) for lo, hi in merged]
+
+
+# ── grid analysis (spec section 3) ────────────────────────────────────────────
 def grid_vals(joints, axis, tol=0.012):
+    """Every distinct coordinate on `axis` across all joints - a last-resort
+    fallback when there isn't enough vertical-member data to find standards."""
     raw = sorted(p[axis] for p in joints.values())
     merged = []
     for v in raw:
@@ -460,57 +469,191 @@ def grid_vals(joints, axis, tol=0.012):
     return merged
 
 
-def major_grid_vals(joints, members, axis, tol=0.012):
-    all_vals = grid_vals(joints, axis, tol)
-    if len(all_vals) <= 2:
-        return all_vals
-
-    min_y = min(p[1] for p in joints.values())
-    max_y = max(p[1] for p in joints.values())
-    height = max(max_y - min_y, tol)
-    vertical_lines = defaultdict(list)
+def find_standard_positions(joints, members, tol=TOL):
+    """{(x, z) rounded: merged vertical (lo, hi) runs} for every plan position
+    whose standards/risers reach at least CONFIG['MIN_STD_LEN'] of continuous
+    vertical coverage at some height - a short ladder-beam rung never
+    qualifies. See spec section 3."""
+    by_xz = defaultdict(list)
     for a, b in members.values():
-        pa, pb = joints[a], joints[b]
-        if abs(pa[0] - pb[0]) < tol and abs(pa[2] - pb[2]) < tol and abs(pa[1] - pb[1]) > tol:
-            key = (round(pa[0], 3), round(pa[2], 3))
-            vertical_lines[key].extend([pa[1], pb[1]])
+        pa, pb = joints.get(a), joints.get(b)
+        if pa is None or pb is None:
+            continue
+        if classify_direction(pa, pb, tol) != "V":
+            continue
+        key = (round(pa[0], 3), round(pa[2], 3))
+        by_xz[key].append((pa[1], pb[1]))
 
-    score = defaultdict(float)
-    for (x, z), ys in vertical_lines.items():
-        span = max(ys) - min(ys)
-        coord = x if axis == 0 else z
-        score[round(coord, 3)] = max(score[round(coord, 3)], span)
-
-    keep = {all_vals[0], all_vals[-1]}
-    for value in all_vals[1:-1]:
-        if score.get(round(value, 3), 0.0) >= height * 0.45:
-            keep.add(value)
-    return sorted(keep)
-
-
-def structural_levels(joints, members, tol=0.003):
-    lvls = set()
-    for _, (a, b) in members.items():
-        ya, yb = joints[a][1], joints[b][1]
-        if abs(ya - yb) < tol:
-            lvls.add(round((ya+yb)/2, 3))
-    return sorted(lvls)
+    out = {}
+    for key, ivs in by_xz.items():
+        merged = merge_intervals(ivs, tol)
+        longest = max((hi - lo for lo, hi in merged), default=0.0)
+        if longest >= MIN_STD_LEN:
+            out[key] = merged
+    return out
 
 
-def drawing_levels(joints, members):
-    levels = structural_levels(joints, members)
-    return levels or sorted({round(p[1], 3) for p in joints.values()})
+def standards_at_level(standard_positions, y_level, tol=TOL):
+    return tuple(sorted(
+        key for key, runs in standard_positions.items()
+        if any(lo - tol <= y_level <= hi + tol for lo, hi in runs)
+    ))
 
 
-def col_label(i):
-    return chr(65+i) if i < 26 else chr(64+i//26)+chr(65+i%26)
+def _provisional_grid_lines(standard_positions, axis):
+    counts = defaultdict(int)
+    for (x, z) in standard_positions:
+        counts[round(x if axis == 0 else z, 3)] += 1
+    return sorted(v for v, c in counts.items() if c >= MIN_STD_PER_LINE)
 
-def row_label(i):
-    return str(i+1)
+
+def grid_axis_values(joints, standard_positions, axis, tol=TOL):
+    """Main grid-line coordinates on `axis` - distinct standard-position
+    coordinates shared by at least CONFIG['MIN_STD_PER_LINE'] standards.
+
+    A count alone isn't enough: a local feature built into the middle of the
+    structure (an internal stair/landing opening, say) can easily put two or
+    more standards on the very same coordinate without that coordinate being
+    a real bay-defining column line the way the outer frame's lines are - the
+    tell is that a real grid line's standards sit at (nearly) every position
+    the *other* axis's grid lines are at, while a local feature's only touch
+    a handful of them. So once both axes have enough provisional lines to make
+    that comparison meaningful, keep only the ones whose standards cover at
+    least CONFIG['MAIN_LINE_DENSITY_FRACTION'] of the other axis's provisional
+    positions - with graceful fallbacks throughout so even a tiny project
+    (one bay, one lift) still gets usable grid lines instead of an empty list.
+    """
+    this_lines = _provisional_grid_lines(standard_positions, axis)
+    other_axis = 2 if axis == 0 else 0
+    other_lines = _provisional_grid_lines(standard_positions, other_axis)
+
+    lines = this_lines
+    if len(this_lines) >= 3 and len(other_lines) >= 3:
+        other_set = set(other_lines)
+        this_set = set(this_lines)
+        other_touched = defaultdict(set)
+        for (x, z) in standard_positions:
+            key = round(x if axis == 0 else z, 3)
+            if key not in this_set:
+                continue
+            other_touched[key].add(round(z if axis == 0 else x, 3))
+        density = CONFIG["MAIN_LINE_DENSITY_FRACTION"]
+        kept = [
+            v for v in this_lines
+            if len(other_touched.get(v, set()) & other_set) / len(other_set) >= density
+        ]
+        if len(kept) >= 2:
+            lines = sorted(kept)
+
+    if len(lines) < 2:
+        lines = sorted({round(x if axis == 0 else z, 3) for (x, z) in standard_positions})
+    if len(lines) < 2:
+        lines = grid_vals(joints, axis, tol)
+    return lines
+
+
+# ── lift levels (spec section 4) ──────────────────────────────────────────────
+def compute_base_elevation(joints, supports, tol=TOL):
+    support_ys = [joints[j][1] for j in supports if j in joints]
+    if support_ys:
+        return round(min(support_ys), 3)
+    return round(min((p[1] for p in joints.values()), default=0.0), 3)
+
+
+def compute_lift_levels(joints, members, tol=TOL):
+    """Elevations with enough merged horizontal coverage to be a real
+    working/lift level: total horizontal member length at that elevation
+    >= CONFIG['LIFT_FRACTION'] * the maximum total at any elevation. See spec
+    section 4 - this is what keeps the kicker lift and drops stray guardrail
+    levels in with the rest without hard-coding either."""
+    totals = defaultdict(float)
+    for a, b in members.values():
+        pa, pb = joints.get(a), joints.get(b)
+        if pa is None or pb is None:
+            continue
+        direction = classify_direction(pa, pb, tol)
+        if direction not in ("HX", "HZ"):
+            continue
+        y = round((pa[1] + pb[1]) / 2.0, 3)
+        totals[y] += math.hypot(pb[0] - pa[0], pb[2] - pa[2])
+    if not totals:
+        return sorted({round(p[1], 3) for p in joints.values()})
+    threshold = LIFT_FRACTION * max(totals.values())
+    return sorted(y for y, total in totals.items() if total >= threshold)
+
+
+def level_label_map(lift_levels):
+    return {y: f"EL{i}" for i, y in enumerate(lift_levels)}
+
+
+def combined_level_list(base_y, lift_levels, level_labels):
+    """[(label, y), ...] ascending, BASE first, for drawing the full elevation
+    level chain (BASE -> EL0 -> EL1 -> ... -> top)."""
+    items = [("BASE", base_y)]
+    items += [(level_labels[y], y) for y in lift_levels]
+    items.sort(key=lambda t: t[1])
+    # de-duplicate in the rare case BASE coincides with EL0 (no kicker offset)
+    out, seen_y = [], set()
+    for label, y in items:
+        key = round(y, 4)
+        if key in seen_y:
+            continue
+        seen_y.add(key)
+        out.append((label, y))
+    return out
+
+
+def fmt_elev(y):
+    sign = "+" if y >= -1e-9 else "-"
+    return f"{sign}{abs(y):.3f}"
+
 
 def fmt_mm(v):
     mm = v * 1000
     return str(int(round(mm))) if abs(mm-round(mm)) < 0.5 else f"{mm:.1f}"
+
+
+def mm_int(v):
+    """Millimetres rounded to the nearest whole mm - the unit every dimension
+    chain is asserted in (see assert_chain_sum)."""
+    return int(round(v * 1000))
+
+
+def assert_chain_sum(total_value, part_values, label):
+    """Every dimension chain must sum exactly (to the nearest mm, which is
+    what gets printed) to its overall dimension - spec section 8's forcing
+    check. Raises loudly on mismatch rather than silently drawing a chain
+    that lies about its own total."""
+    total_mm = mm_int(total_value)
+    parts_mm = [mm_int(v) for v in part_values]
+    if sum(parts_mm) != total_mm:
+        raise AssertionError(
+            f"Dimension chain '{label}' does not sum to its overall dimension: "
+            f"parts {parts_mm} = {sum(parts_mm)} mm, expected {total_mm} mm"
+        )
+
+
+# ── grid labels (letters / numbers), compass-aware ────────────────────────────
+def letter_labels(n):
+    skip = set(CONFIG["SKIP_LETTERS"].upper())
+    out, i = [], 0
+    while len(out) < n:
+        ch = chr(65 + i % 26) if i < 26 else chr(64 + i // 26) + chr(65 + i % 26)
+        i += 1
+        if ch not in skip:
+            out.append(ch)
+    return out
+
+
+def number_labels(n):
+    return [str(i + 1) for i in range(n)]
+
+
+def axis_labels(axis, n):
+    """axis 0 = X, axis 2 = Z. Whichever one CONFIG['LETTER_AXIS'] names gets
+    letters; the other gets numbers."""
+    letter_axis = 0 if CONFIG["LETTER_AXIS"].upper() == "X" else 2
+    return letter_labels(n) if axis == letter_axis else number_labels(n)
 
 
 def format_refs(items, single_word, plural_word):
@@ -525,40 +668,10 @@ def format_refs(items, single_word, plural_word):
     return f"{word} {', '.join(values[:-1])} & {values[-1]}"
 
 
-def format_level_refs(level_refs):
-    return format_refs([f"{idx + 1}" for idx, _ in level_refs], "LEVEL", "LEVELS")
-
-
 def line_key(p0, p1, precision=3):
     a = (round(p0[0], precision), round(p0[1], precision))
     b = (round(p1[0], precision), round(p1[1], precision))
     return tuple(sorted((a, b)))
-
-
-def plan_signature(joints, members, y_level, tol=0.003):
-    lines = set()
-    for a, b in members.values():
-        pa, pb = joints[a], joints[b]
-        if abs(pa[1] - y_level) < tol and abs(pb[1] - y_level) < tol:
-            p0, p1 = (pa[0], pa[2]), (pb[0], pb[2])
-            if abs(p0[0] - p1[0]) > tol or abs(p0[1] - p1[1]) > tol:
-                lines.add(line_key(p0, p1))
-    return tuple(sorted(lines))
-
-
-def grouped_plan_levels(joints, members, y_levels):
-    groups = []
-    seen = {}
-    for idx, y_level in enumerate(y_levels):
-        signature = plan_signature(joints, members, y_level)
-        if not signature:
-            continue
-        if signature in seen:
-            groups[seen[signature]]["levels"].append((idx, y_level))
-        else:
-            seen[signature] = len(groups)
-            groups.append({"signature": signature, "levels": [(idx, y_level)]})
-    return groups
 
 
 def grid_range_label(labels):
@@ -566,13 +679,87 @@ def grid_range_label(labels):
         return ""
     if len(labels) == 1:
         return labels[0]
-    return f"{labels[0]}-{labels[-1]}"
+    return f"{labels[0]} - {labels[-1]}"
 
 
-def elevation_signature(joints, members, fixed_axis, fixed_value, h_axis, tol=0.003):
+# ── plan-view signature / grouping (spec section 5) ───────────────────────────
+def bay_coverage_signature(joints, members, y_level, xs, zs, tol=TOL):
+    """Which elementary bays (between consecutive grid points), on every main
+    grid line in both directions, are fully covered by merged horizontal
+    member coverage at this level. Using merged coverage means member splits
+    (ladder beams etc.) never make two otherwise-identical levels look
+    different - see spec section 5.1."""
+    hx_runs = defaultdict(list)  # z -> (x0, x1) intervals, from HX members
+    hz_runs = defaultdict(list)  # x -> (z0, z1) intervals, from HZ members
+    for a, b in members.values():
+        pa, pb = joints.get(a), joints.get(b)
+        if pa is None or pb is None:
+            continue
+        if abs(pa[1] - y_level) > tol or abs(pb[1] - y_level) > tol:
+            continue
+        direction = classify_direction(pa, pb, tol)
+        if direction == "HX":
+            hx_runs[round((pa[2] + pb[2]) / 2.0, 3)].append((pa[0], pb[0]))
+        elif direction == "HZ":
+            hz_runs[round((pa[0] + pb[0]) / 2.0, 3)].append((pa[2], pb[2]))
+
+    bays = []
+    for z, ivs in hx_runs.items():
+        merged = merge_intervals(ivs, tol)
+        for i in range(len(xs) - 1):
+            lo, hi = xs[i], xs[i + 1]
+            if any(m_lo <= lo + tol and m_hi >= hi - tol for m_lo, m_hi in merged):
+                bays.append(("HX", z, i))
+    for x, ivs in hz_runs.items():
+        merged = merge_intervals(ivs, tol)
+        for i in range(len(zs) - 1):
+            lo, hi = zs[i], zs[i + 1]
+            if any(m_lo <= lo + tol and m_hi >= hi - tol for m_lo, m_hi in merged):
+                bays.append(("HZ", x, i))
+    return tuple(sorted(bays))
+
+
+def grouped_plan_levels(joints, members, standard_positions, xs, zs, y_levels, tol=TOL):
+    """Levels with an identical plan signature, split into runs of consecutive
+    levels (spec section 5.2) - each run becomes one plan sheet. Folding the
+    standards-present-at-this-level set into the signature (on top of the bay
+    coverage) is a conservative extra: it can only split an accidental
+    false-merge further, never wrongly combine two really-different levels."""
+    signatures = [
+        (bay_coverage_signature(joints, members, y, xs, zs, tol),
+         standards_at_level(standard_positions, y, tol))
+        for y in y_levels
+    ]
+    groups = []
+    i, n = 0, len(y_levels)
+    while i < n:
+        j = i + 1
+        while j < n and signatures[j] == signatures[i]:
+            j += 1
+        groups.append(list(range(i, j)))
+        i = j
+    return groups
+
+
+def plan_title_lines(y_levels, idx_group, level_labels):
+    first_y, last_y = y_levels[idx_group[0]], y_levels[idx_group[-1]]
+    first_label = level_labels.get(round(first_y, 3), "EL?")
+    last_label = level_labels.get(round(last_y, 3), "EL?")
+    structure = CONFIG["STRUCTURE_LABEL"]
+    if len(idx_group) == 1:
+        subtitle = f"LEVEL {first_label} ({fmt_elev(first_y)})"
+    else:
+        subtitle = f"TYPICAL FOR LEVEL {first_label} - {last_label}"
+    return [f"{structure} PLAN VIEW", subtitle]
+
+
+# ── elevation-view signature / grouping (spec section 7) ──────────────────────
+def elevation_signature(joints, members, fixed_axis, fixed_value, h_axis, tol=TOL):
     lines = set()
     for a, b in members.values():
-        pa, pb = joints[a], joints[b]
+        pa, pb = joints.get(a), joints.get(b)
+        if pa is None or pb is None:
+            continue
         if abs(pa[fixed_axis] - fixed_value) > tol or abs(pb[fixed_axis] - fixed_value) > tol:
             continue
         p0, p1 = (pa[h_axis], pa[1]), (pb[h_axis], pb[1])
@@ -581,11 +768,16 @@ def elevation_signature(joints, members, fixed_axis, fixed_value, h_axis, tol=0.
     return tuple(sorted(lines))
 
 
-def grouped_gridline_views(joints, members, fixed_axis, fixed_values, h_axis, labels):
+def grouped_gridline_views(joints, members, fixed_axis, fixed_values, h_axis, labels,
+                            standards_on_axis, tol=TOL):
     groups = []
     seen = {}
     for idx, fixed_value in enumerate(fixed_values):
-        signature = elevation_signature(joints, members, fixed_axis, fixed_value, h_axis)
+        if not CONFIG["SHOW_LINES_WITHOUT_STANDARDS"] and round(fixed_value, 3) not in standards_on_axis:
+            print(f"  [WARN] grid line {labels[idx]} carries no standards - skipped "
+                  f"(set SHOW_LINES_WITHOUT_STANDARDS=True to draw it anyway)")
+            continue
+        signature = elevation_signature(joints, members, fixed_axis, fixed_value, h_axis, tol)
         if not signature:
             continue
         ref = (idx, fixed_value, labels[idx])
@@ -597,6 +789,27 @@ def grouped_gridline_views(joints, members, fixed_axis, fixed_values, h_axis, la
     return groups
 
 
+def face_label_for_group(group, n_values, axis):
+    """'- SOUTH FACE' / '- NORTH FACE' (front, axis=2) or '- EAST FACE' /
+    '- WEST FACE' (side, axis=0) for whichever outermost grid line(s) a group
+    contains - spec section 7.2."""
+    idxs = {ref[0] for ref in group["refs"]}
+    sign = "X" if axis == 0 else "Z"
+    low_word = CONFIG["COMPASS"].get(f"-{sign}")
+    high_word = CONFIG["COMPASS"].get(f"+{sign}")
+    labels = []
+    if 0 in idxs and low_word:
+        labels.append(low_word)
+    if (n_values - 1) in idxs and high_word and high_word not in labels:
+        labels.append(high_word)
+    return " / ".join(f"{w} FACE" for w in labels)
+
+
+def viewed_from_line(from_word, compass):
+    opposite = {"SOUTH": "NORTH", "NORTH": "SOUTH", "EAST": "WEST", "WEST": "EAST"}
+    return f"VIEWED FROM {from_word}, LOOKING {opposite.get(from_word, '')}"
+
+
 # ── drawing primitives ────────────────────────────────────────────────────────
 def arrow(canvas, tip, angle):
     for d in (math.radians(150), math.radians(-150)):
@@ -604,7 +817,7 @@ def arrow(canvas, tip, angle):
         canvas.line(tip, end, layer="DIMENSION", color=DIM_COLOR)
 
 
-def dim_h(canvas, x0, x1, y_line, y_struct):
+def dim_h(canvas, x0, x1, y_line, y_struct, text_rotation=0.0):
     if abs(x1-x0) < 1e-6: return
     sign = math.copysign(1, y_line-y_struct)
     ys = y_struct + sign*GAP
@@ -612,7 +825,8 @@ def dim_h(canvas, x0, x1, y_line, y_struct):
     canvas.line((x1,ys),(x1,y_line),layer="DIMENSION", color=DIM_COLOR)
     canvas.line((x0,y_line),(x1,y_line),layer="DIMENSION", color=DIM_COLOR)
     arrow(canvas,(x0,y_line),0.0); arrow(canvas,(x1,y_line),math.pi)
-    canvas.text(fmt_mm(abs(x1-x0)),((x0+x1)/2, y_line+sign*DIM_TEXT_OFF),TH_SM,layer="DIMENSION",color=DIM_COLOR,align="center")
+    canvas.text(fmt_mm(abs(x1-x0)),((x0+x1)/2, y_line+sign*DIM_TEXT_OFF),TH_SM,
+                rotation=text_rotation, layer="DIMENSION",color=DIM_COLOR,align="center")
 
 
 def dim_v(canvas, y0, y1, x_line, x_struct):
@@ -628,7 +842,25 @@ def dim_v(canvas, y0, y1, x_line, x_struct):
 
 def bubble(canvas, cx, cy, label):
     canvas.circle((cx,cy), BR, layer="BUBBLE", color=BUBBLE_COLOR)
-    canvas.text(label, (cx,cy), TH, layer="BUBBLE", color=BUBBLE_COLOR, align="center")
+    canvas.text(label, (cx,cy), TH, layer="BUBBLE", color=STANDARD_COLOR, align="center")
+
+
+def standard_dot(canvas, cx, cy):
+    canvas.circle((cx, cy), STD_DOT_R, layer="STANDARD", color=STANDARD_COLOR)
+
+
+def draw_tie_marker(canvas, center, size=TIE_MARK_SZ):
+    """A small upward triangle - distinct from the round standard dots and
+    round bubbles - marking where a tie lands, on plan and elevation views
+    alike (see tie_joints_from_supports)."""
+    cx, cy = center
+    s = size
+    p1 = (cx, cy + s)
+    p2 = (cx - s * 0.87, cy - s * 0.5)
+    p3 = (cx + s * 0.87, cy - s * 0.5)
+    canvas.line(p1, p2, layer="TIE", color=TIE_COLOR)
+    canvas.line(p2, p3, layer="TIE", color=TIE_COLOR)
+    canvas.line(p3, p1, layer="TIE", color=TIE_COLOR)
 
 
 def title_block_text(canvas, centre_x, base_y, lines):
@@ -638,13 +870,45 @@ def title_block_text(canvas, centre_x, base_y, lines):
 
 
 # ── radial / circular plan (e.g. a scaffold tower built around a tank) ─────────
-def detect_radial_rings(joints, min_ring_nodes=5, radius_tol_frac=0.06):
+def _ring_has_member_connectivity(points, cx, cz, joints, members):
+    """A genuine radial/circular ring is BUILT from real circumferential members
+    connecting each angularly-adjacent pair of ring nodes. An ordinary rectangular
+    frame with symmetric interior features (a central ladder opening, symmetric
+    handrail posts) can produce a set of points that are coincidentally equidistant
+    from the centroid and evenly spaced in angle, with no such member anywhere -
+    this checks the one thing that actually tells the two apart."""
+    by_xz = {}
+    for jid, p in joints.items():
+        by_xz.setdefault((round(p[0], 3), round(p[2], 3)), set()).add(jid)
+
+    ordered = sorted(points, key=lambda p: math.atan2(p[1] - cz, p[0] - cx))
+    n = len(ordered)
+    if n < 3:
+        return False
+
+    member_pairs = {frozenset(pair) for pair in members.values()}
+    connected = 0
+    for i in range(n):
+        a_ids = by_xz.get(ordered[i], set())
+        b_ids = by_xz.get(ordered[(i + 1) % n], set())
+        if any(frozenset((a, b)) in member_pairs for a in a_ids for b in b_ids):
+            connected += 1
+
+    # Allow one missing link (e.g. an access gap in the ring) but otherwise require
+    # the ring to actually be built from members, not just coincidentally equidistant.
+    return connected >= n - 1
+
+
+def detect_radial_rings(joints, members, min_ring_nodes=5, radius_tol_frac=0.06):
     """If the plan layout (X-Z) is radial/circular - concentric rings of evenly
     spaced nodes around a shared centre - return {'center', 'rings', 'bay_count',
     'bay_angle_deg'}; otherwise None, so the ordinary lettered/numbered gridline
-    plan is used unchanged. See generate_scaffold_dxf.py's detect_radial_rings for
-    the full explanation of the detection method (geometry only - this module has
-    no load-case data to key off)."""
+    plan is used unchanged. Candidate rings are found from geometry alone (angularly
+    uniform, tight radius tolerance, large share of all distinct plan positions),
+    then every candidate must be confirmed against the actual STAAD member
+    connectivity (_ring_has_member_connectivity) - a symmetric rectangular frame can
+    coincidentally produce an evenly-spaced, equidistant point set with no real ring
+    of members behind it, so coordinates alone are not enough."""
     plan = sorted({(round(p[0], 3), round(p[2], 3)) for p in joints.values()})
     if len(plan) < min_ring_nodes:
         return None
@@ -669,12 +933,30 @@ def detect_radial_rings(joints, min_ring_nodes=5, radius_tol_frac=0.06):
             continue
         if max(abs(b[0] - avg_r) for b in band) > radius_tol_frac * max(avg_r, 1.0):
             continue
-        rings.append({'radius': avg_r, 'points': [(b[1], b[2]) for b in band]})
+        points = [(b[1], b[2]) for b in band]
+        angles = sorted(math.atan2(z - cz, x - cx) for x, z in points)
+        n = len(angles)
+        gaps = [(angles[(i + 1) % n] - angles[i]) % (2 * math.pi) for i in range(n)]
+        expected_gap = (2 * math.pi) / n
+        if max(gaps) > 2.5 * expected_gap or min(gaps) < expected_gap / 2.5:
+            continue  # gaps too uneven - points bunched, not a real ring
+        if not _ring_has_member_connectivity(points, cx, cz, joints, members):
+            continue  # no real circumferential members - coincidental geometry only
+        rings.append({'radius': avg_r, 'points': points})
 
     if not rings:
         return None
     bay_count = max(len(r['points']) for r in rings)
     if bay_count < min_ring_nodes:
+        return None
+
+    # A genuine radial/circular scaffold is BUILT from concentric rings, so the
+    # vast majority of its distinct plan positions sit on one. A rectangular
+    # grid can still throw up one accidental equal-radius, evenly-angled band
+    # (by sheer symmetry) among dozens of positions that plainly don't ring
+    # around the centre at all - reject those.
+    ring_points = sum(len(r['points']) for r in rings)
+    if ring_points < 0.3 * len(plan):
         return None
 
     return {
@@ -703,10 +985,9 @@ def dim_radius(canvas, center, point, text=None, text_height=0.11, layer="DIMENS
 
 
 def dim_between(canvas, p0, p1, offset, text=None, text_height=0.11, layer="DIMENSION"):
-    """Linear dimension between two arbitrary (not necessarily axis-aligned) points -
-    see generate_scaffold_dxf.py's dim_between for the full explanation. `offset` is
-    a signed perpendicular distance from p0-p1; its sign picks which side the
-    dimension line is drawn on."""
+    """Linear dimension between two arbitrary (not necessarily axis-aligned)
+    points. `offset` is a signed perpendicular distance from p0-p1; its sign
+    picks which side the dimension line is drawn on."""
     dx, dz = p1[0] - p0[0], p1[1] - p0[1]
     length = math.hypot(dx, dz)
     if length < 1e-6:
@@ -759,7 +1040,7 @@ def _radial_member_samples(radial):
     return ledger, transom
 
 
-def draw_radial_plan(canvas, joints, members, radial, level_refs, ox, oz, tol=0.003):
+def draw_radial_plan(canvas, joints, members, radial, level_refs, tie_joints, ox, oz, tol=TOL):
     y_level = level_refs[0][1]
     for _, (a, b) in members.items():
         ya, yb = joints[a][1], joints[b][1]
@@ -771,6 +1052,11 @@ def draw_radial_plan(canvas, joints, members, radial, level_refs, ox, oz, tol=0.
     ccx, ccz = ox + cx, oz + cz
     canvas.circle((ccx, ccz), 0.05, layer="DIMENSION", color=DIM_COLOR)
     canvas.text("C/L", (ccx, ccz - 0.18), TH_SM, layer="DIMENSION", color=DIM_COLOR, align="center")
+
+    for jid in tie_joints:
+        pt = joints.get(jid)
+        if pt is not None and abs(pt[1] - y_level) < tol:
+            draw_tie_marker(canvas, (ox + pt[0], oz + pt[2]))
 
     # One radius leader per ring, fanned out at different angles so the labels
     # don't overlap when rings sit close together.
@@ -799,245 +1085,115 @@ def draw_radial_plan(canvas, joints, members, radial, level_refs, ox, oz, tol=0.
         ccx,
         ccz - outer - 0.45,
         [
-            "PLAN VIEW TYPICAL FOR",
-            format_level_refs(level_refs),
+            f"{CONFIG['STRUCTURE_LABEL']} PLAN VIEW - RADIAL",
+            "TYPICAL FOR " + (f"LEVEL {level_refs[0][0]}" if len(level_refs) == 1
+                               else f"LEVELS {level_refs[0][0]} - {level_refs[-1][0]}"),
             f"{radial['bay_count']} No. BAYS @ {radial['bay_angle_deg']:.2f} DEG c/c  -  DIA {fmt_mm(2 * outer)}",
         ],
     )
 
 
-# ── plan view at one level ────────────────────────────────────────────────────
-def draw_plan(canvas, joints, members, xs, zs, level_refs, ox, oz, tol=0.003):
-    xmin,xmax = xs[0],xs[-1]
-    zmin,zmax = zs[0],zs[-1]
+# ── plan view at one level (or one consecutive run of identical levels) ──────
+FLIP_PLAN_VERTICAL = CONFIG["COMPASS"].get("-Z") == CONFIG["PLAN_TOP"]
+
+
+def _plan_point(ox, oz, xmin, zmin, zspan, x, z):
+    cx = ox + (x - xmin)
+    local_z = z - zmin
+    cz = oz + ((zspan - local_z) if FLIP_PLAN_VERTICAL else local_z)
+    return (cx, cz)
+
+
+def draw_plan(canvas, joints, members, xs, zs, level_refs, standard_positions, tie_joints,
+              level_labels, ox, oz, tol=TOL):
+    xmin, xmax = xs[0], xs[-1]
+    zmin, zmax = zs[0], zs[-1]
+    xspan, zspan = xmax - xmin, zmax - zmin
     y_level = level_refs[0][1]
 
-    # members at this level
-    for _, (a,b) in members.items():
-        ya,yb = joints[a][1],joints[b][1]
-        if abs(ya-y_level)<tol and abs(yb-y_level)<tol:
-            canvas.line((ox+joints[a][0], oz+joints[a][2]),
-                        (ox+joints[b][0], oz+joints[b][2]), layer="PIPES", color=PIPE_COLOR)
+    def P(x, z):
+        return _plan_point(ox, oz, xmin, zmin, zspan, x, z)
 
-    # top bubbles — X gridlines (A, B, C...)
-    bub_top = oz+zmax+0.44
-    for i,xi in enumerate(xs):
-        bubble(canvas, ox+xi, bub_top, col_label(i))
+    for _, (a, b) in members.items():
+        ya, yb = joints[a][1], joints[b][1]
+        if abs(ya-y_level) < tol and abs(yb-y_level) < tol:
+            canvas.line(P(joints[a][0], joints[a][2]), P(joints[b][0], joints[b][2]),
+                        layer="PIPES", color=PIPE_COLOR)
 
-    # left bubbles — Z gridlines (1, 2, 3...)
-    bub_left = ox+xmin-0.44
-    for i,zi in enumerate(zs):
-        bubble(canvas, bub_left, oz+zi, row_label(i))
+    for (x, z) in standards_at_level(standard_positions, y_level, tol):
+        standard_dot(canvas, *P(x, z))
 
-    # horizontal dim chain (above structure, inside bubble line)
-    dh_y = oz+zmax+0.22
-    for i in range(len(xs)-1):
-        dim_h(canvas, ox+xs[i], ox+xs[i+1], dh_y, oz+zmax)
-    # vertical dim chain (left of structure)
-    dv_x = ox+xmin-0.22
-    for i in range(len(zs)-1):
-        dim_v(canvas, oz+zs[i], oz+zs[i+1], dv_x, ox+xmin)
-    centre_x = ox+(xmin+xmax)/2
-    title_block_text(
-        canvas,
-        centre_x,
-        oz+zmin-0.45,
-        ["PLAN VIEW TYPICAL FOR", format_level_refs(level_refs)],
-    )
+    for jid in tie_joints:
+        pt = joints.get(jid)
+        if pt is not None and abs(pt[1] - y_level) < tol:
+            draw_tie_marker(canvas, P(pt[0], pt[2]))
 
+    x_labels = axis_labels(0, len(xs))
+    z_labels = axis_labels(2, len(zs))
 
-# ── elevation (generic) ───────────────────────────────────────────────────────
-def draw_elevation(canvas, joints, members, h_axis, h_vals, h_labels, y_levels, level_labels, ox=0.0, oy=0.0):
-    hmin,hmax = h_vals[0],h_vals[-1]
-    ymin,ymax = y_levels[0],y_levels[-1]
+    # top/bottom compass words, placed at the physical top/bottom this plan
+    # actually renders at (FLIP_PLAN_VERTICAL swaps which world extreme that is)
+    top_word = CONFIG["PLAN_TOP"]
+    compass = CONFIG["COMPASS"]
+    bottom_word = compass["+Z"] if top_word == compass["-Z"] else compass["-Z"]
+    left_word, right_word = compass["-X"], compass["+X"]
 
-    # all members (deduplicated)
-    done = set()
-    for _, (a,b) in members.items():
-        h0,h1 = joints[a][h_axis],joints[b][h_axis]
-        v0,v1 = joints[a][1],     joints[b][1]
-        key = tuple(sorted(((round(h0,4),round(v0,4)),(round(h1,4),round(v1,4)))))
-        if key in done: continue
-        done.add(key)
-        canvas.line((ox+h0,oy+v0),(ox+h1,oy+v1),layer="PIPES")
+    top_edge = oz + zspan
+    bottom_edge = oz
+    canvas.text(top_word, (ox + xspan / 2.0, top_edge + 0.70), TH, layer="DIMENSION", align="center")
+    canvas.text(bottom_word, (ox + xspan / 2.0, bottom_edge - 0.70), TH, layer="DIMENSION", align="center")
+    canvas.text(left_word, (ox - 1.05, oz + zspan / 2.0), TH, layer="DIMENSION", align="center")
+    canvas.text(right_word, (ox + xspan + 1.05, oz + zspan / 2.0), TH, layer="DIMENSION", align="center")
 
-    # vertical gridlines
-    for hv in h_vals:
-        canvas.line((ox+hv,oy+ymin),(ox+hv,oy+ymax),layer="GRIDLINE",ltype="DASHED")
+    if CONFIG["SHOW_PLANT_NORTH_ARROW"]:
+        north_down = compass["+Z"] != top_word  # north renders toward the bottom when south is on top
+        ax = ox - 1.05
+        ay0 = oz + zspan * 0.62
+        ay1 = ay0 + (-0.45 if north_down else 0.45)
+        canvas.line((ax, ay0), (ax, ay1), layer="DIMENSION", color=DIM_COLOR)
+        arrow(canvas, (ax, ay1), -math.pi / 2 if north_down else math.pi / 2)
+        canvas.text("PLANT NORTH", (ax, ay1 + (-0.14 if north_down else 0.10)), TH_SM,
+                    layer="DIMENSION", align="center")
 
-    # horizontal level lines
-    for yv in y_levels:
-        canvas.line((ox+hmin,oy+yv),(ox+hmax,oy+yv),layer="GRIDLINE",ltype="DASHED")
+    # top bubbles - letters along X (unaffected by the vertical flip)
+    bub_top = top_edge + 0.44
+    for i, xi in enumerate(xs):
+        bubble(canvas, *(ox + (xi - xmin), bub_top), label=x_labels[i])
 
-    # top bubbles for h_vals
-    bub_top = oy+ymax+BUBBLE_OFF
-    for i,hv in enumerate(h_vals):
-        bubble(canvas, ox+hv, bub_top, h_labels[i])
+    # side bubbles - numbers along Z (placed on the left; flip only changes
+    # which physical row each number ends up next to, via P())
+    bub_left = ox - 0.44
+    for i, zi in enumerate(zs):
+        _, cz = P(xmin, zi)
+        bubble(canvas, bub_left, cz, z_labels[i])
 
-    # left level labels
-    for i,yv in enumerate(y_levels):
-        canvas.text(level_labels[i], (ox+hmin-0.18,oy+yv), TH_SM,
-                    layer="DIMENSION", align="right")
+    # bay chains + overall chains, with the sum self-check (spec section 8)
+    dh_y = top_edge + 0.22
+    bay_mm = []
+    for i in range(len(xs) - 1):
+        dim_h(canvas, ox + (xs[i] - xmin), ox + (xs[i+1] - xmin), dh_y, top_edge)
+        bay_mm.append(xs[i+1] - xs[i])
+    assert_chain_sum(xspan, bay_mm, "plan X bay chain")
+    if len(xs) > 2:
+        dim_h(canvas, ox, ox + xspan, dh_y + DIM_CHAIN, top_edge)
 
-    # bottom dim chain (h spacing)
-    dh_y = oy+ymin-DIM_CHAIN
-    for i in range(len(h_vals)-1):
-        dim_h(canvas, ox+h_vals[i], ox+h_vals[i+1], dh_y, oy+ymin)
-    if len(h_vals) >= 2:
-        dim_h(canvas, ox+h_vals[0], ox+h_vals[-1], oy+ymin-DIM_TOTAL, oy+ymin)
+    dv_x = ox - 0.22
+    bay_mm = []
+    z_order = [P(xmin, z)[1] for z in zs]  # physical (flip-aware) vertical position per row
+    for i in range(len(zs) - 1):
+        dim_v(canvas, z_order[i], z_order[i+1], dv_x, ox)
+        bay_mm.append(abs(zs[i+1] - zs[i]))
+    assert_chain_sum(zspan, bay_mm, "plan Z bay chain")
+    if len(zs) > 2:
+        dim_v(canvas, z_order[0], z_order[-1], dv_x - DIM_CHAIN, ox)
 
-    # right dim chain (level spacing)
-    dv_x = ox+hmax+DIM_CHAIN
-    for i in range(len(y_levels)-1):
-        dim_v(canvas, oy+y_levels[i], oy+y_levels[i+1], dv_x, ox+hmax)
-    if len(y_levels) >= 2:
-        dim_v(canvas, oy+y_levels[0], oy+y_levels[-1], ox+hmax+DIM_TOTAL, ox+hmax)
+    centre_x = ox + xspan / 2.0
+    title_block_text(canvas, centre_x, bottom_edge - 1.05, plan_title_lines(
+        [y for _, y in level_refs], list(range(len(level_refs))), level_labels
+    ))
 
 
 # ── isometric ─────────────────────────────────────────────────────────────────
-# A radial/circular plan (see detect_radial_rings) has no real gridline columns -
-# at a fixed X (or Z), there is at most one or two nodes anywhere near it, so a
-# per-gridline elevation panel comes out almost empty with its bubble labels all
-# but overlapping (nothing in a radial layout is evenly spaced along a straight
-# axis the way real rectangular gridlines are). Draw one combined elevation
-# instead - same convention as the standard format - with the same "lie the tower
-# on its side" rule for a tall structure, so levels get enough room to stay
-# legible once printed.
-TALL_ELEVATION_HEIGHT = 10.0
-
-
-def draw_radial_elevation(canvas, joints, members, h_axis, y_levels, view_name, ox=0.0, oy=0.0, tol=0.003):
-    y_levels = sorted(y_levels)
-    ymin, ymax = y_levels[0], y_levels[-1]
-    h_vals_all = [p[h_axis] for p in joints.values()]
-    hmin, hmax = min(h_vals_all), max(h_vals_all)
-    lie_down = (ymax - ymin) > TALL_ELEVATION_HEIGHT
-
-    done = set()
-    for _, (a, b) in members.items():
-        pa, pb = joints[a], joints[b]
-        if lie_down:
-            p0, p1 = (pa[1], pa[h_axis]), (pb[1], pb[h_axis])
-        else:
-            p0, p1 = (pa[h_axis], pa[1]), (pb[h_axis], pb[1])
-        if abs(p0[0] - p1[0]) < tol and abs(p0[1] - p1[1]) < tol:
-            continue
-        key = line_key(p0, p1, precision=4)
-        if key in done:
-            continue
-        done.add(key)
-        canvas.line((ox + p0[0], oy + p0[1]), (ox + p1[0], oy + p1[1]), layer="PIPES", color=PIPE_COLOR)
-
-    if lie_down:
-        # Height now runs along canvas-X (plenty of room across the sheet), width
-        # along canvas-Y.
-        dh_y = oy + hmin - 0.38
-        for i in range(len(y_levels) - 1):
-            dim_h(canvas, ox + y_levels[i], ox + y_levels[i + 1], dh_y, oy + hmin)
-        dv_x = ox + ymin - 0.70
-        dim_v(canvas, oy + hmin, oy + hmax, dv_x, ox + ymin)
-        centre_x = ox + (ymin + ymax) / 2.0
-        base_y_text = oy + hmin - 0.75
-    else:
-        dh_y = oy + ymax + 0.18
-        dim_h(canvas, ox + hmin, ox + hmax, dh_y, oy + ymax)
-        dv_x = ox + hmin - 0.34
-        for i in range(len(y_levels) - 1):
-            dim_v(canvas, oy + y_levels[i], oy + y_levels[i + 1], dv_x, ox + ymin)
-        centre_x = ox + (hmin + hmax) / 2.0
-        base_y_text = oy + ymin - 0.56
-
-    title_block_text(
-        canvas, centre_x, base_y_text,
-        [f"{view_name} VIEW - RADIAL SCAFFOLD", "(see plan view for radius / bay dimensions)"],
-    )
-
-
-def draw_gridline_elevation(
-    canvas,
-    joints,
-    members,
-    fixed_axis,
-    fixed_value,
-    h_axis,
-    h_vals,
-    h_labels,
-    y_levels,
-    title_lines,
-    ox=0.0,
-    oy=0.0,
-    tol=0.003,
-):
-    hmin,hmax = h_vals[0],h_vals[-1]
-    ymin,ymax = min(y_levels),max(y_levels)
-    done = set()
-    for _, (a,b) in members.items():
-        pa,pb = joints[a],joints[b]
-        if abs(pa[fixed_axis]-fixed_value) > tol or abs(pb[fixed_axis]-fixed_value) > tol:
-            continue
-        p0 = (pa[h_axis], pa[1])
-        p1 = (pb[h_axis], pb[1])
-        if abs(p0[0]-p1[0]) < tol and abs(p0[1]-p1[1]) < tol:
-            continue
-        key = line_key(p0, p1, precision=4)
-        if key in done:
-            continue
-        done.add(key)
-        canvas.line((ox+p0[0],oy+p0[1]),(ox+p1[0],oy+p1[1]),layer="PIPES",color=PIPE_COLOR)
-
-    bub_top = oy+ymax+0.34
-    for i,hv in enumerate(h_vals):
-        bubble(canvas, ox+hv, bub_top, h_labels[i])
-
-    dh_y = oy+ymax+0.18
-    for i in range(len(h_vals)-1):
-        dim_h(canvas, ox+h_vals[i], ox+h_vals[i+1], dh_y, oy+ymax)
-
-    dv_x = ox+hmin-0.34
-    for i in range(len(y_levels)-1):
-        dim_v(canvas, oy+y_levels[i], oy+y_levels[i+1], dv_x, ox+hmin)
-
-    centre_x = ox+(hmin+hmax)/2
-    title_block_text(canvas, centre_x, oy+ymin-0.56, title_lines)
-
-
-def draw_gridline_group(
-    canvas,
-    joints,
-    members,
-    group,
-    fixed_axis,
-    h_axis,
-    h_vals,
-    h_labels,
-    y_levels,
-    view_name,
-    range_label,
-    ox=0.0,
-    oy=0.0,
-):
-    fixed_value = group["refs"][0][1]
-    refs = [ref[2] for ref in group["refs"]]
-    title_lines = [
-        f"{view_name} VIEW TYPICAL FOR",
-        f"GRID LINE {', '.join(refs)} ({range_label})",
-    ]
-    draw_gridline_elevation(
-        canvas,
-        joints,
-        members,
-        fixed_axis,
-        fixed_value,
-        h_axis,
-        h_vals,
-        h_labels,
-        y_levels,
-        title_lines,
-        ox,
-        oy,
-    )
-
-
 def iso(pt):
     ang = math.radians(30.0)
     return ((pt[0]-pt[2])*math.cos(ang), pt[1]+(pt[0]+pt[2])*math.sin(ang))
@@ -1065,18 +1221,20 @@ def draw_iso_dim(canvas, p0, p1, text, offset=(0.0, 0.0)):
                 layer="DIMENSION", color=DIM_COLOR, align="center")
 
 
-def draw_iso_grid_labels(canvas, joints, xs, zs, y_levels):
+def draw_iso_grid_labels(canvas, joints, xs, zs, y_levels, level_labels):
     base_y = min(y_levels)
     xmin_i, ymin_i, xmax_i, ymax_i = iso_bounds(joints)
+    x_labels = axis_labels(0, len(xs))
+    z_labels = axis_labels(2, len(zs))
     x_label_z = zs[-1]
     for i, x in enumerate(xs):
         u,v = iso((x, base_y, x_label_z))
-        bubble(canvas, u, v-0.28, col_label(i))
+        bubble(canvas, u, v-0.28, x_labels[i])
 
     z_label_x = xs[0]
     for i, z in enumerate(zs):
         u,v = iso((z_label_x, base_y, z))
-        bubble(canvas, u-0.25, v-0.20, row_label(i))
+        bubble(canvas, u-0.25, v-0.20, z_labels[i])
 
     for i in range(len(xs)-1):
         draw_iso_dim(canvas, (xs[i], base_y, x_label_z), (xs[i+1], base_y, x_label_z),
@@ -1090,7 +1248,8 @@ def draw_iso_grid_labels(canvas, joints, xs, zs, y_levels):
         start = iso((label_anchor[0], y, label_anchor[2]))
         end = (xmax_i + 0.80, start[1] + 0.22)
         canvas.line(start, end, layer="DIMENSION", color=DIM_COLOR)
-        canvas.text(f"LEVEL {i+1}", (end[0]+0.12, end[1]+0.02), TH_SM,
+        label = level_labels.get(round(y, 3), f"L{i}")
+        canvas.text(f"{label} ({fmt_elev(y)})", (end[0]+0.12, end[1]+0.02), TH_SM,
                     rotation=18, layer="DIMENSION", color=DIM_COLOR)
 
     for i in range(len(y_levels)-1):
@@ -1107,7 +1266,7 @@ def draw_tie_callout(canvas, joints, tie_joints):
         return
     _, ymin_i, xmax_i, ymax_i = iso_bounds(joints)
     for pt in tie_points:
-        canvas.circle(pt, BR * 0.72, layer="TIE", color=TIE_COLOR)
+        draw_tie_marker(canvas, pt, size=TIE_MARK_SZ * 0.9)
 
     leader_x = xmax_i + 0.55
     text_x = leader_x + 0.35
@@ -1119,82 +1278,229 @@ def draw_tie_callout(canvas, joints, tie_joints):
         canvas.line(elbow, (leader_x, label_y), layer="TIE", color=TIE_COLOR)
     canvas.line((leader_x, label_y), (text_x - 0.08, label_y), layer="TIE", color=TIE_COLOR)
     lines = [
-        "Tie points to",
-        "existing structures",
-        "at indicated points.",
+        "TRIANGLE = TIE POINT",
+        "Tie points to existing",
+        "structures as indicated.",
     ]
     for i, line in enumerate(lines):
         canvas.text(line, (text_x, label_y-i*0.13), TH_SM, layer="TIE", color=TIE_COLOR)
 
 
-# ── view makers ───────────────────────────────────────────────────────────────
-def make_plans(joints, members, xs, zs, y_levels, outdir):
-    canvas = Canvas()
-    xspan = xs[-1]-xs[0]; zspan = zs[-1]-zs[0]
-    cell_w = xspan + 1.25
-    cell_h = zspan + 1.45
-    groups = grouped_plan_levels(joints, members, y_levels)
-    radial = detect_radial_rings(joints)
-    # all plan levels in one horizontal row for better visibility
-    for k, group in enumerate(groups):
-        ox = k * (cell_w + 0.60)
-        oz = 0.0
-        if radial:
-            draw_radial_plan(canvas, joints, members, radial, group["levels"], ox, oz)
+# ── isometric / radial elevation (used only when detect_radial_rings fires) ──
+def draw_radial_elevation(canvas, joints, members, h_axis, y_levels, view_name, ox=0.0, oy=0.0, tol=TOL):
+    y_levels = sorted(y_levels)
+    ymin, ymax = y_levels[0], y_levels[-1]
+    h_vals_all = [p[h_axis] for p in joints.values()]
+    hmin, hmax = min(h_vals_all), max(h_vals_all)
+    lie_down = (ymax - ymin) > TALL_ELEVATION_HEIGHT
+
+    done = set()
+    for _, (a, b) in members.items():
+        pa, pb = joints[a], joints[b]
+        if lie_down:
+            p0, p1 = (pa[1], pa[h_axis]), (pb[1], pb[h_axis])
         else:
-            draw_plan(canvas, joints, members, xs, zs, group["levels"], ox, oz)
+            p0, p1 = (pa[h_axis], pa[1]), (pb[h_axis], pb[1])
+        if abs(p0[0] - p1[0]) < tol and abs(p0[1] - p1[1]) < tol:
+            continue
+        key = line_key(p0, p1, precision=4)
+        if key in done:
+            continue
+        done.add(key)
+        canvas.line((ox + p0[0], oy + p0[1]), (ox + p1[0], oy + p1[1]), layer="PIPES", color=PIPE_COLOR)
+
+    if lie_down:
+        dh_y = oy + hmin - 0.38
+        for i in range(len(y_levels) - 1):
+            dim_h(canvas, ox + y_levels[i], ox + y_levels[i + 1], dh_y, oy + hmin)
+        dv_x = ox + ymin - 0.70
+        dim_v(canvas, oy + hmin, oy + hmax, dv_x, ox + ymin)
+        centre_x = ox + (ymin + ymax) / 2.0
+        base_y_text = oy + hmin - 0.75
+    else:
+        dh_y = oy + ymax + 0.18
+        dim_h(canvas, ox + hmin, ox + hmax, dh_y, oy + ymax)
+        dv_x = ox + hmin - 0.34
+        for i in range(len(y_levels) - 1):
+            dim_v(canvas, oy + y_levels[i], oy + y_levels[i + 1], dv_x, ox + ymin)
+        centre_x = ox + (hmin + hmax) / 2.0
+        base_y_text = oy + ymin - 0.56
+
+    title_block_text(
+        canvas, centre_x, base_y_text,
+        [f"{CONFIG['STRUCTURE_LABEL']} {view_name} VIEW - RADIAL", "(see plan view for radius / bay dimensions)"],
+    )
+
+
+def draw_gridline_elevation(
+    canvas, joints, members, fixed_axis, fixed_value, h_axis, h_vals, h_labels,
+    level_list, tie_h_coords, title_lines, ox=0.0, oy=0.0, tol=TOL,
+):
+    hmin, hmax = h_vals[0], h_vals[-1]
+    y_levels = [y for _, y in level_list]
+    y_labels = [lab for lab, _ in level_list]
+    ymin, ymax = y_levels[0], y_levels[-1]
+
+    done = set()
+    for _, (a, b) in members.items():
+        pa, pb = joints[a], joints[b]
+        if abs(pa[fixed_axis] - fixed_value) > tol or abs(pb[fixed_axis] - fixed_value) > tol:
+            continue
+        p0 = (pa[h_axis], pa[1])
+        p1 = (pb[h_axis], pb[1])
+        if abs(p0[0] - p1[0]) < tol and abs(p0[1] - p1[1]) < tol:
+            continue
+        key = line_key(p0, p1, precision=4)
+        if key in done:
+            continue
+        done.add(key)
+        canvas.line((ox + p0[0], oy + p0[1]), (ox + p1[0], oy + p1[1]), layer="PIPES", color=PIPE_COLOR)
+
+    for h in tie_h_coords:
+        draw_tie_marker(canvas, (ox + h[0], oy + h[1]))
+
+    bub_top = oy + ymax + 0.34
+    for i, hv in enumerate(h_vals):
+        bubble(canvas, ox + hv, bub_top, h_labels[i])
+
+    dh_y = oy + ymax + 0.18
+    bay_mm = []
+    for i in range(len(h_vals) - 1):
+        dim_h(canvas, ox + h_vals[i], ox + h_vals[i + 1], dh_y, oy + ymax, text_rotation=90)
+        bay_mm.append(h_vals[i + 1] - h_vals[i])
+    assert_chain_sum(hmax - hmin, bay_mm, "elevation bay chain")
+    if len(h_vals) > 2:
+        dim_h(canvas, ox + hmin, ox + hmax, dh_y + DIM_CHAIN, oy + ymax, text_rotation=90)
+
+    dv_x = ox + hmin - 0.34
+    lvl_mm = []
+    for i in range(len(y_levels) - 1):
+        dim_v(canvas, oy + y_levels[i], oy + y_levels[i + 1], dv_x, ox + hmin)
+        lvl_mm.append(y_levels[i + 1] - y_levels[i])
+    assert_chain_sum(ymax - ymin, lvl_mm, "elevation level chain")
+    if len(y_levels) > 2:
+        dim_v(canvas, oy + ymin, oy + ymax, dv_x - DIM_CHAIN, ox + hmin)
+
+    # right-side short tick + EL label + signed elevation value, per level
+    for i, yv in enumerate(y_levels):
+        canvas.line((ox + hmax, oy + yv), (ox + hmax + 0.06, oy + yv), layer="DIMENSION", color=DIM_COLOR)
+        canvas.text(f"{y_labels[i]}  {fmt_elev(yv)}", (ox + hmax + 0.10, oy + yv - 0.03), TH_SM,
+                    layer="DIMENSION", align="left")
+
+    centre_x = ox + (hmin + hmax) / 2
+    title_block_text(canvas, centre_x, oy + ymin - 0.56, title_lines)
+
+
+def draw_gridline_group(
+    canvas, joints, members, group, fixed_axis, h_axis, h_vals, h_labels, level_list,
+    view_name, range_label, n_fixed_values, tie_joints, ox=0.0, oy=0.0,
+):
+    fixed_value = group["refs"][0][1]
+    refs = [ref[2] for ref in group["refs"]]
+    structure = CONFIG["STRUCTURE_LABEL"]
+    face = face_label_for_group(group, n_fixed_values, fixed_axis)
+    second_line = format_refs(refs, "GRID LINE", "GRID LINES") + f" ({range_label})"
+    if len(refs) > 1:
+        second_line = f"TYPICAL {second_line}"
+    if face:
+        second_line += f" - {face}"
+    from_word = CONFIG["FRONT_FROM"] if view_name == "FRONT" else CONFIG["SIDE_FROM"]
+    title_lines = [
+        f"{structure} {view_name} VIEW",
+        second_line,
+        viewed_from_line(from_word, CONFIG["COMPASS"]),
+    ]
+
+    tol = TOL
+    tie_h_coords = []
+    for jid in tie_joints:
+        pt = joints.get(jid)
+        if pt is not None and abs(pt[fixed_axis] - fixed_value) < tol:
+            tie_h_coords.append((pt[h_axis], pt[1]))
+
+    draw_gridline_elevation(
+        canvas, joints, members, fixed_axis, fixed_value, h_axis, h_vals, h_labels,
+        level_list, tie_h_coords, title_lines, ox, oy,
+    )
+
+
+# ── view makers ───────────────────────────────────────────────────────────────
+def make_plans(joints, members, xs, zs, lift_levels, level_labels, standard_positions,
+               tie_joints, outdir):
+    groups = grouped_plan_levels(joints, members, standard_positions, xs, zs, lift_levels)
+    radial = detect_radial_rings(joints, members)
+    pages = []
+    for idx_group in groups:
+        canvas = Canvas()
+        level_refs = [(level_labels.get(round(lift_levels[i], 3), f"L{i}"), lift_levels[i]) for i in idx_group]
+        if radial:
+            draw_radial_plan(canvas, joints, members, radial, level_refs, tie_joints, 0.0, 0.0)
+        else:
+            draw_plan(canvas, joints, members, xs, zs, level_refs, standard_positions,
+                      tie_joints, level_labels, 0.0, 0.0)
+        pages.append(canvas)
+    if not pages:
+        pages.append(Canvas())
     path = outdir / "scaffold_grid_plans.dxf"
-    save_dxf(canvas, path)
-    return {"dxf_path": path, "canvas": canvas, "title": "Plan View", "suffix": "PLAN-VIEW"}
+    save_dxf(pages[0], path)
+    return {"pages": pages, "title": "Plan View", "suffix": "PLAN-VIEW"}, groups
 
 
-def make_front(joints, members, xs, y_levels, outdir):
-    canvas = Canvas()
-    if detect_radial_rings(joints):
-        draw_radial_elevation(canvas, joints, members, 0, y_levels, "FRONT")
+def _chunk(seq, size):
+    return [seq[i:i + size] for i in range(0, len(seq), size)] or [[]]
+
+
+def make_front(joints, members, xs, zs, standard_positions, level_list, tie_joints, outdir):
+    canvas0 = Canvas()
+    pages = []
+    if detect_radial_rings(joints, members):
+        draw_radial_elevation(canvas0, joints, members, 0, [y for _, y in level_list], "FRONT")
+        pages = [canvas0]
     else:
-        zs = major_grid_vals(joints, members, 2)
-        x_labels = [col_label(i) for i in range(len(xs))]
-        z_labels = [row_label(i) for i in range(len(zs))]
-        groups = grouped_gridline_views(joints, members, 0, xs, 2, x_labels)
-        width = zs[-1] - zs[0] + 1.1
-        # all grid-line groups in one horizontal row
-        for k, group in enumerate(groups):
-            ox = k * (width + 1.0)
-            oy = 0.0
-            draw_gridline_group(
-                canvas, joints, members, group, 0, 2, zs, z_labels, y_levels,
-                "FRONT", grid_range_label(z_labels), ox, oy,
-            )
+        x_labels = axis_labels(0, len(xs))
+        standards_on_z = {z for _, z in standard_positions}
+        groups = grouped_gridline_views(joints, members, 2, zs, 0, axis_labels(2, len(zs)), standards_on_z)
+        for chunk in _chunk(groups, CONFIG["ELEV_PER_SHEET"]):
+            canvas = Canvas()
+            width = xs[-1] - xs[0] + 1.1
+            for k, group in enumerate(chunk):
+                draw_gridline_group(
+                    canvas, joints, members, group, 2, 0, xs, x_labels, level_list,
+                    "FRONT", grid_range_label(x_labels), len(zs), tie_joints,
+                    ox=k * (width + 1.0), oy=0.0,
+                )
+            pages.append(canvas)
     path = outdir / "scaffold_grid_front.dxf"
-    save_dxf(canvas, path)
-    return {"dxf_path": path, "canvas": canvas, "title": "Front View", "suffix": "FRONT-VIEW"}
+    save_dxf(pages[0] if pages else canvas0, path)
+    return {"pages": pages, "title": "Front View", "suffix": "FRONT-VIEW"}
 
 
-def make_side(joints, members, zs, y_levels, outdir):
-    canvas = Canvas()
-    if detect_radial_rings(joints):
-        draw_radial_elevation(canvas, joints, members, 2, y_levels, "SIDE")
+def make_side(joints, members, xs, zs, standard_positions, level_list, tie_joints, outdir):
+    canvas0 = Canvas()
+    pages = []
+    if detect_radial_rings(joints, members):
+        draw_radial_elevation(canvas0, joints, members, 2, [y for _, y in level_list], "SIDE")
+        pages = [canvas0]
     else:
-        xs = major_grid_vals(joints, members, 0)
-        x_labels = [col_label(i) for i in range(len(xs))]
-        z_labels = [row_label(i) for i in range(len(zs))]
-        groups = grouped_gridline_views(joints, members, 2, zs, 0, z_labels)
-        width = xs[-1] - xs[0] + 1.1
-        # all grid-line groups in one horizontal row
-        for k, group in enumerate(groups):
-            ox = k * (width + 1.0)
-            oy = 0.0
-            draw_gridline_group(
-                canvas, joints, members, group, 2, 0, xs, x_labels, y_levels,
-                "SIDE", grid_range_label(x_labels), ox, oy,
-            )
+        z_labels = axis_labels(2, len(zs))
+        standards_on_x = {x for x, _ in standard_positions}
+        groups = grouped_gridline_views(joints, members, 0, xs, 2, axis_labels(0, len(xs)), standards_on_x)
+        for chunk in _chunk(groups, CONFIG["ELEV_PER_SHEET"]):
+            canvas = Canvas()
+            width = zs[-1] - zs[0] + 1.1
+            for k, group in enumerate(chunk):
+                draw_gridline_group(
+                    canvas, joints, members, group, 0, 2, zs, z_labels, level_list,
+                    "SIDE", grid_range_label(z_labels), len(xs), tie_joints,
+                    ox=k * (width + 1.0), oy=0.0,
+                )
+            pages.append(canvas)
     path = outdir / "scaffold_grid_side.dxf"
-    save_dxf(canvas, path)
-    return {"dxf_path": path, "canvas": canvas, "title": "Side View", "suffix": "SIDE-VIEW"}
+    save_dxf(pages[0] if pages else canvas0, path)
+    return {"pages": pages, "title": "Side View", "suffix": "SIDE-VIEW"}
 
 
-def make_3d(joints, members, xs, zs, y_levels, tie_joints, outdir):
+def make_3d(joints, members, xs, zs, lift_levels, level_labels, tie_joints, outdir):
     canvas = Canvas()
     done = set()
     for _, (a,b) in members.items():
@@ -1206,34 +1512,9 @@ def make_3d(joints, members, xs, zs, y_levels, tie_joints, outdir):
 
     draw_tie_callout(canvas, joints, tie_joints)
 
-    """
-    # grid-origin marker at corner (A=xs[0], row 1=zs[0]), base level Y=0
-    base_y = min(joints[j][1] for j in joints)
-    ou,ov = iso((xs[0], base_y, zs[0]))
-    bubble(canvas, ou, ov-BR-0.08, "A1")
-
-    # axis arrows showing grid reading direction
-    AX = min((xs[-1]-xs[0])*0.20, 0.80)
-    # X direction arrow (A→B)
-    xt = iso((xs[0]+AX, base_y, zs[0]))
-    canvas.line((ou,ov), xt, layer="DIMENSION")
-    ang_x = math.atan2(xt[1]-ov, xt[0]-ou)
-    arrow(canvas, xt, ang_x+math.pi)
-    canvas.text(col_label(1) if len(xs)>1 else "B",
-                (xt[0]+0.05, xt[1]+0.04), TH_SM, layer="DIMENSION")
-
-    # Z direction arrow (1→2)
-    zt = iso((xs[0], base_y, zs[0]+AX))
-    canvas.line((ou,ov), zt, layer="DIMENSION")
-    ang_z = math.atan2(zt[1]-ov, zt[0]-ou)
-    arrow(canvas, zt, ang_z+math.pi)
-    canvas.text(row_label(1) if len(zs)>1 else "2",
-                (zt[0]-0.20, zt[1]+0.04), TH_SM, layer="DIMENSION")
-    """
-
     path = outdir / "scaffold_grid_3d.dxf"
     save_dxf(canvas, path)
-    return {"dxf_path": path, "canvas": canvas, "title": "3D View", "suffix": "3D-VIEW"}
+    return {"canvas": canvas, "title": "3D View", "suffix": "3D-VIEW"}
 
 
 # ── main ──────────────────────────────────────────────────────────────────────
@@ -1244,30 +1525,61 @@ def main():
         print("ERROR: no joints parsed. Check your input file.")
         sys.exit(1)
 
-    xs      = major_grid_vals(joints, members, 0)
-    zs      = major_grid_vals(joints, members, 2)
-    y_lvls  = drawing_levels(joints, members)
+    standard_positions = find_standard_positions(joints, members)
+    xs = grid_axis_values(joints, standard_positions, 0)
+    zs = grid_axis_values(joints, standard_positions, 2)
+    base_y = compute_base_elevation(joints, supports)
+    lift_levels = compute_lift_levels(joints, members)
+    level_labels = level_label_map(lift_levels)
+    level_list = combined_level_list(base_y, lift_levels, level_labels)
     tie_joints = tie_joints_from_supports(joints, supports)
 
     OUTPUT_DIR.mkdir(exist_ok=True)
 
-    views = [
-        make_front(joints, members, xs, y_lvls,      OUTPUT_DIR),
-        make_side (joints, members, zs, y_lvls,      OUTPUT_DIR),
-        make_plans(joints, members, xs, zs, y_lvls, OUTPUT_DIR),
-        make_3d   (joints, members, xs, zs, y_lvls, tie_joints, OUTPUT_DIR),
-    ]
+    front_view = make_front(joints, members, xs, zs, standard_positions, level_list, tie_joints, OUTPUT_DIR)
+    side_view  = make_side (joints, members, xs, zs, standard_positions, level_list, tie_joints, OUTPUT_DIR)
+    plan_view, plan_groups = make_plans(
+        joints, members, xs, zs, lift_levels, level_labels, standard_positions, tie_joints, OUTPUT_DIR
+    )
+    view_3d = make_3d(joints, members, xs, zs, lift_levels, level_labels, tie_joints, OUTPUT_DIR)
+
+    views = [front_view, side_view, plan_view, view_3d]
     pdf_paths = export_engineering_sheet_pdfs(views, root_dir=Path.cwd())
 
-    print(f"Input   : {source}")
-    print(f"Joints  : {len(joints)}    Members : {len(members)}")
-    print(f"X grid  : {len(xs)} lines  ({col_label(0)} to {col_label(len(xs)-1)})")
-    print(f"Z grid  : {len(zs)} lines  ({row_label(0)} to {row_label(len(zs)-1)})")
-    print(f"Levels  : {len(y_lvls)}")
-    print(f"Supports: {len(supports)}    Tie callout joints: {', '.join(map(str, tie_joints)) if tie_joints else 'none'}")
+    x_labels = axis_labels(0, len(xs))
+    z_labels = axis_labels(2, len(zs))
+
+    # ── self-check report (spec section 11) ──────────────────────────────────
+    print(f"Input    : {source}")
+    print(f"Joints   : {len(joints)}    Members : {len(members)}")
+    print(f"X grid   : {len(xs)} lines  ({x_labels[0]} to {x_labels[-1]})  "
+          f"spacing(mm): {[fmt_mm(xs[i+1]-xs[i]) for i in range(len(xs)-1)]}")
+    print(f"Z grid   : {len(zs)} lines  ({z_labels[0]} to {z_labels[-1]})  "
+          f"spacing(mm): {[fmt_mm(zs[i+1]-zs[i]) for i in range(len(zs)-1)]}")
+    print(f"Levels   : BASE {fmt_elev(base_y)}, " +
+          ", ".join(f"{lab} {fmt_elev(y)}" for lab, y in level_list[1:]))
+    print(f"Supports : {len(supports)}    Tie joints: {', '.join(map(str, tie_joints)) if tie_joints else 'none'}")
     print()
+    print("Plan groups (levels sharing one sheet):")
+    for g in plan_groups:
+        labels = [level_labels.get(round(lift_levels[i], 3), "?") for i in g]
+        print(f"  {grid_range_label(labels)}  ({len(g)} level(s))")
+    print()
+    if not detect_radial_rings(joints, members):
+        standards_on_z = {z for _, z in standard_positions}
+        standards_on_x = {x for x, _ in standard_positions}
+        front_groups = grouped_gridline_views(joints, members, 2, zs, 0, z_labels, standards_on_z)
+        side_groups = grouped_gridline_views(joints, members, 0, xs, 2, x_labels, standards_on_x)
+        print("Front elevation groups (grid lines sharing one view):")
+        for g in front_groups:
+            print(f"  {', '.join(r[2] for r in g['refs'])}")
+        print("Side elevation groups (grid lines sharing one view):")
+        for g in side_groups:
+            print(f"  {', '.join(r[2] for r in g['refs'])}")
+        print()
     print("DXF output:")
-    for p in [view["dxf_path"] for view in views]:
+    for p in [OUTPUT_DIR / n for n in
+              ("scaffold_grid_front.dxf", "scaffold_grid_side.dxf", "scaffold_grid_plans.dxf", "scaffold_grid_3d.dxf")]:
         print(p)
     print()
     print("PDF output:")

@@ -3,6 +3,11 @@ IMAGES FOLDER - NAMING GUIDE
 Drop STAAD.Pro screenshots here with exactly these filenames.
 Supported extensions: .png, .jpg, .jpeg
 
+COVER PAGE:
+  site_photo.png            -> Site / equipment photo shown on the cover page next to
+                               the Brief Description. Optional - if missing, the photo
+                               box is simply left out (no placeholder shown).
+
 3D MODEL:
   3d_model.png              -> 3D isometric view. Generated automatically when
                                AUTO_RENDER_3D_MODEL is "yes" in project_info.txt
@@ -22,6 +27,13 @@ LOAD DIAGRAMS:
   load_handrail_z_1.png,    load_handrail_z_2.png ...      -> HLZ-1, HLZ-2 ...
   The report shows as many diagrams as the model has cases (captioned "Live Load (LL)-1"
   etc). Wind stays a single diagram each, since wind is applied once for the whole model.
+
+  LOAD BEARING (SCAFFOLD_TYPE: "Load Bearing"): there is no LL or handrail case, so only
+  these diagrams apply:
+  load_dead_load.png        -> Applied Dead Load diagram (DL) - the equipment's own weight
+  load_wind_x.png / load_wind_z.png -> same as above, only if the model has wind loads
+  load_dead_load_1.png, load_dead_load_2.png ... -> one per applied Dead Load case, same
+  numbering convention as LL above (the scaffold's own SELFWEIGHT case is never shown here).
 
 WIND CALCULATION:
   No extra image is required. Wind is computed from the .std file.
