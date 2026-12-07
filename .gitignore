@@ -10,6 +10,11 @@ aframe_generator/images/*
 to_be_deleted_after_radial_implementation/
 scaffold_structure/to_be_deleted_after_radial_implementation/
 
+# Raw STAAD analysis output -- regenerable from STAAD, not source; can grow past
+# GitHub's 100MB file size limit on large/complex models.
+scafold_generator/inputs/staad_output.txt
+aframe_generator/inputs/staad_output.txt
+
 # Python
 __pycache__/
 *.pyc

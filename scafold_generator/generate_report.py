@@ -971,12 +971,17 @@ def _platform_live_trap_workings(project, structural):
                 def end_detail(node_ids, is_apex, rep_node):
                     if is_apex:
                         return dict(zero_detail)
+                    # Same ring-share convention as a trapezoid end, apex or not: every
+                    # member here (radial transom or otherwise) converges all of its
+                    # neighbours' half-chords in to the apex point, which already
+                    # contributes zero width on its own (zero_detail above) - there is
+                    # no separate "half the spacing" discount to apply on top of that,
+                    # confirmed against real STAAD TRAP values (halving it here used to
+                    # make the back-calculated design intensity come out roughly double
+                    # the uniform value used everywhere else in the same model).
                     ring = _trap_ring_tributary_widths(node_ids, nodes)
                     d = dict(ring.get(rep_node, {'tw': 0.0, 'half_prev': 0.0, 'half_next': 0.0}))
                     d['full_tw'] = d['tw']
-                    if kind == 'triangle':
-                        # Halve the one real (non-apex) end - see docstring.
-                        d['tw'] = round(d['tw'] / 2.0, 4)
                     return d
 
                 rep = group_members[0]
@@ -1045,6 +1050,47 @@ def _platform_live_trap_workings(project, structural):
     return bays, round(swl, 3)
 
 
+def _radial_inner_support_tower(structural):
+    """For a radial/circular scaffold whose top working platform is boarded all the way
+    in to the centre (a triangular, apex-converging platform bay - see
+    _platform_live_trap_workings - rather than an ordinary annular one with an open
+    middle), STAAD needs extra standards marching inward under that full-width deck,
+    forming a smaller support tower nested inside the main one. Detected from the
+    presence of a triangular bay in trap_live_bays; its envelope is the full reach of
+    every bay sharing that bay's elevation (apex to the furthest node any of them
+    reaches) - i.e. exactly the area that inner tower exists to hold up. Returns None
+    when there's no such bay (an ordinary open-centre platform needs no inner tower).
+    """
+    bays = structural.get('trap_live_bays') or []
+    apex_bay = next((b for b in bays if b.get('kind') == 'triangle'), None)
+    if not apex_bay:
+        return None
+
+    nodes = (structural.get('geometry') or {}).get('nodes', {})
+    if len(nodes) < 3:
+        return None
+    cx = sum(p[0] for p in nodes.values()) / len(nodes)
+    cz = sum(p[2] for p in nodes.values()) / len(nodes)
+
+    elevation = apex_bay['elevation_m']
+    max_r = 0.0
+    for bay in bays:
+        if bay.get('elevation_m') != elevation:
+            continue
+        for end in (bay['end1'], bay['end2']):
+            p = nodes.get(end['node'])
+            if p:
+                max_r = max(max_r, math.hypot(p[0] - cx, p[2] - cz))
+    if max_r <= 0.0:
+        return None
+
+    y_min = (structural.get('geometry') or {}).get('y_min', 0.0)
+    return {
+        'diameter_m': round(2 * max_r, 3),
+        'height_m': round(elevation - y_min, 3),
+    }
+
+
 def _brief_description(project, structural, structure_above_ground):
     purpose = str(project.get("PURPOSE") or "the intended work activity").strip()
     scaffold_type = str(project.get("SCAFFOLD_TYPE") or "").strip()
@@ -1091,11 +1137,20 @@ def _brief_description(project, structural, structure_above_ground):
     else:
         opening = "This document describes the structural design of a scaffold required for "
 
+    inner_tower = _radial_inner_support_tower(structural)
+    inner_tower_sentence = ""
+    if inner_tower:
+        inner_tower_sentence = (
+            f" An inner support tower, approximately {_format_number(inner_tower['diameter_m'])}m diameter x "
+            f"{_format_number(inner_tower['height_m'])}m high, is provided at the centre of the scaffold to "
+            f"support the fully-boarded platform at the top."
+        )
+
     return (
         f"{opening}"
         f"{purpose}{equipment_text}{work_order_text}{location_sentence}. "
         f"The scaffold envelope is {structural['dimension_display']} {structural.get('dimension_label', '(length x width x height)')} and "
-        f"is configured with {component_text} as indicated on the approved drawing.{height_sentence}"
+        f"is configured with {component_text} as indicated on the approved drawing.{height_sentence}{inner_tower_sentence}"
     )
 
 
@@ -1361,6 +1416,21 @@ def _write_platforms_txt(structural, is_load_bearing=False):
     radial = _detect_radial_platform_quads(structural, is_load_bearing)
     platforms_path = RENDERER_DIR / "platforms.txt"
     all_polygons = quads + radial
+    # The same bay can be re-asserted by more than one load case (e.g. a fully-loaded
+    # case plus a partial-loading pattern case that both carry a live load on the same
+    # outer-ring members) -- _detect_radial_platform_quads/_detect_platform_quads walk
+    # every matching case, so without this the same bay polygon is emitted once per
+    # case and gets drawn as several exactly-overlapping panels (visible as flicker/
+    # z-fighting in the 3D render). Keep one copy per distinct set of corner nodes.
+    seen = set()
+    deduped = []
+    for poly in all_polygons:
+        sig = tuple(sorted(poly))
+        if sig in seen:
+            continue
+        seen.add(sig)
+        deduped.append(poly)
+    all_polygons = deduped
     if not all_polygons:
         source = "DL" if is_load_bearing else "LL"
         print(f"  Platforms : no {source} quads detected; keeping existing platforms.txt")

@@ -707,7 +707,7 @@ th .src-tag { display: block; margin-left: 0; margin-top: 1px; }
 </div>
 {{ bay.svg | safe }}
 <div style="font-size:8pt; color:var(--navy-mid); margin:2px 0 4px 2px;">
-  Representative member: <strong>{{ bay.representative_member }}</strong> (Node {{ bay.end1.node }} &rarr; Node {{ bay.end2.node }}){% if bay.members | length > 1 %} &mdash; the same bay geometry repeats identically for Members {{ bay.members | join(', ') }}{% endif %}.
+  Representative member: <strong>{{ bay.representative_member }}</strong> (Node {{ bay.end1.node }} &rarr; Node {{ bay.end2.node }}).
 </div>
 <div style="font-family:'Courier New',monospace; font-size:9pt; line-height:1.8; margin:0 0 6px 4px;">
 {% if bay.kind == 'trapezoid' %}
@@ -722,12 +722,11 @@ Inner end: w&#8321; = {{ bay.q_kn_m2 }} &times; {{ bay.end1.tributary_width_m }}
 Outer end: w&#8322; = {{ bay.q_kn_m2 }} &times; {{ bay.end2.tributary_width_m }} = {{ bay.end2.line_load_kn_m }} kN/m
 {% else %}
 {% set ring_end = bay.end2 if bay.end1.is_apex else bay.end1 %}
-Step 1: Tributary width (each transom)<br/>
-The triangle has platform on one side of each transom, so each transom takes half the spacing.<br/>
-Ledger end: t = {{ ring_end.full_tributary_width_m }} / 2 = {{ ring_end.tributary_width_m }} m<br/>
-Apex end: t = 0 / 2 = 0 m<br/>
+Step 1: Tributary width at each end<br/>
+Ledger end: t = {{ ring_end.half_prev }} + {{ ring_end.half_next }} = {{ ring_end.tributary_width_m }} m<br/>
+Apex end: t = 0 m (every transom in the fan meets here, at a single point)<br/>
 <br/>
-The tributary width tapers to zero, so the load is a triangle, not a trapezoid.<br/>
+The tributary width tapers to zero at the apex, so the load is a triangle, not a trapezoid.<br/>
 <br/>
 Step 2: Line load (q = {{ bay.q_kn_m2 }} kN/m&sup2;)<br/>
 Ledger end: w = {{ bay.q_kn_m2 }} &times; {{ ring_end.tributary_width_m }} = {{ ring_end.line_load_kn_m }} kN/m<br/>

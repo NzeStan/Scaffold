@@ -51,6 +51,7 @@ Notes
 import os
 import re
 import sys
+import math
 import argparse
 import textwrap
 from pathlib import Path
@@ -92,8 +93,13 @@ SOLE_BOARD_THICK : float = 0.038     # metres (38 mm thick)
 SOLE_BOARD_COLOR : str   = "#8B5A2B" # timber brown
 
 # Boarded platform
-PLATFORM_THICK   : float = 0.080     # metres (80 mm board thickness)
-PLATFORM_COLOR   : str   = "#C8934A" # amber/timber
+PLATFORM_THICK     : float = 0.080   # metres (80 mm board thickness)
+# The topmost platform, when it is boarded all the way in to a single converging
+# centre point rather than left open in the middle (see the "top_y"/"has_triangle"
+# check in render() below), reads as the main roof/access deck rather than one of
+# several working platforms - give it a visibly thicker board.
+PLATFORM_TOP_THICK : float = 0.150   # metres (150 mm board thickness)
+PLATFORM_COLOR     : str   = "#C8934A" # amber/timber
 
 # Rendering
 BG_COLOR         : str   = "#FFFFFF" # pure white
@@ -659,7 +665,59 @@ def build_platform_surface(
         faces.extend([4, i, j, n + j, n + i])
 
     solid = pv.PolyData(mesh_pts, np.asarray(faces, dtype=np.int_))
-    return solid.compute_normals(auto_orient_normals=True)
+    # split_vertices=True keeps the sharp top/side edges of this slab crisp under
+    # smooth_shading - without it, VTK averages each corner's adjacent face normals
+    # into one blended vertex normal, which makes an otherwise flat panel render as
+    # a puffy, domed "pillow" instead of a flat board (very visible once many of
+    # these panels tile a platform, e.g. a radial deck).
+    return solid.compute_normals(auto_orient_normals=True, split_vertices=True)
+
+
+def build_fully_boarded_disc(
+    group: list[tuple[list[int], list[np.ndarray]]],
+    thickness: float = PLATFORM_TOP_THICK,
+) -> "pv.PolyData | None":
+    """
+    Build a single continuous deck panel for a fully-boarded top platform
+    (one that reaches all the way in to a true centre point), instead of many
+    small per-bay panels.
+
+    The individual bays making up such a deck can have mismatched circumferential
+    node density ring-to-ring -- e.g. the outermost ring modelled with far more
+    nodes than the ring just inside it, because only some of the ring's radial
+    transoms continue further inward. Rendered bay by bay, each such boundary is
+    two differently-faceted polygons meeting at a nominally shared radius, which
+    leaves thin sliver gaps/z-fighting overlaps right at that circle. A solid,
+    opaque disc has no interior pattern to show anyway, so building it instead
+    from just the deck's outermost boundary ring (any point-in-polygon
+    triangulation of that ring already fills the full disc, centre included) is
+    both simpler and always seamless.
+    """
+    coords_by_id: dict[int, np.ndarray] = {}
+    for ids, coords in group:
+        for nid, c in zip(ids, coords):
+            coords_by_id[nid] = c
+    if len(coords_by_id) < 3:
+        return None
+
+    cx = float(np.mean([c[0] for c in coords_by_id.values()]))
+    cz = float(np.mean([c[2] for c in coords_by_id.values()]))
+    radii = {nid: math.hypot(c[0] - cx, c[2] - cz) for nid, c in coords_by_id.items()}
+
+    if min(radii.values()) > 0.5:
+        # No true centre point -- an open-middle annular deck, not a full disc.
+        return None
+
+    max_r = max(radii.values())
+    outer_ids = [nid for nid, r in radii.items() if r > max_r - 0.1]
+    if len(outer_ids) < 3:
+        return None
+    outer_ids.sort(key=lambda nid: math.atan2(
+        coords_by_id[nid][2] - cz, coords_by_id[nid][0] - cx
+    ))
+    outer_coords = [coords_by_id[nid] for nid in outer_ids]
+    return build_platform_surface(outer_coords, thickness=thickness)
+
 
 def build_base_plates(
     nodes: dict[int, np.ndarray],
@@ -690,7 +748,9 @@ def build_base_plates(
     merged = meshes[0]
     for m in meshes[1:]:
         merged = merged.merge(m)
-    return merged.compute_normals(auto_orient_normals=True)
+    # split_vertices=True - see build_platform_surface's comment: keeps each plate's
+    # sharp box edges crisp under smooth_shading instead of a blended, domed look.
+    return merged.compute_normals(auto_orient_normals=True, split_vertices=True)
 
 
 def build_sole_boards(
@@ -724,7 +784,9 @@ def build_sole_boards(
     merged = meshes[0]
     for m in meshes[1:]:
         merged = merged.merge(m)
-    return merged.compute_normals(auto_orient_normals=True)
+    # split_vertices=True - see build_platform_surface's comment: keeps each board's
+    # sharp box edges crisp under smooth_shading instead of a blended, domed look.
+    return merged.compute_normals(auto_orient_normals=True, split_vertices=True)
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -802,14 +864,46 @@ class ScaffoldRenderer:
         print("─── Building platform geometry ──────────────────────────")
         plat_meshes: list[pv.PolyData] = []
         if platforms:
+            polygons = []
             for node_ids in platforms:
-                coords = [self.staad.nodes[nid] for nid in node_ids
-                          if nid in self.staad.nodes]
+                ids = [nid for nid in node_ids if nid in self.staad.nodes]
+                coords = [self.staad.nodes[nid] for nid in ids]
                 if len(coords) < 3:
                     continue
-                m = build_platform_surface(coords)
-                if m is not None:
-                    plat_meshes.append(m)
+                polygons.append((ids, coords))
+
+            # Group polygons by elevation (rounded - platform nodes at one level can
+            # carry a hair of floating-point noise) so the topmost level can be
+            # identified and, if it is boarded all the way in to a single converging
+            # centre point (a 3-corner polygon present at that level, from an apex
+            # platform bay - see _detect_radial_platform_quads upstream), given a
+            # thicker board than an ordinary open-centre working platform.
+            levels: dict[float, list[tuple[list[int], list[np.ndarray]]]] = {}
+            for ids, coords in polygons:
+                level_y = round(float(np.median([c[1] for c in coords])), 2)
+                levels.setdefault(level_y, []).append((ids, coords))
+            top_level = max(levels) if levels else None
+            top_is_fully_boarded = top_level is not None and any(
+                len(ids) == 3 for ids, _ in levels[top_level]
+            )
+
+            for level_y, group in levels.items():
+                is_top = top_is_fully_boarded and level_y == top_level
+                if is_top:
+                    # Render the whole fully-boarded deck as one continuous panel --
+                    # see build_fully_boarded_disc for why, rather than bay by bay.
+                    m = build_fully_boarded_disc(group, thickness=PLATFORM_TOP_THICK)
+                    if m is not None:
+                        plat_meshes.append(m)
+                        continue
+                thickness = PLATFORM_TOP_THICK if is_top else PLATFORM_THICK
+                for ids, coords in group:
+                    m = build_platform_surface(coords, thickness=thickness)
+                    if m is not None:
+                        plat_meshes.append(m)
+            if top_is_fully_boarded:
+                print(f"    top platform (Y={top_level}) is fully boarded - "
+                      f"built as one continuous {PLATFORM_TOP_THICK * 1000:.0f} mm deck")
             print(f"    {len(plat_meshes)} platform surface(s) built")
         else:
             print("    (none defined)")
