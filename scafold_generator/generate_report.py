@@ -1091,7 +1091,12 @@ def _radial_inner_support_tower(structural):
     }
 
 
-def _brief_description(project, structural, structure_above_ground):
+def _brief_description_intro(project):
+    """The opening sentence naming the scaffold type and what it's required for -
+    this is the one part BRIEF_DESCRIPTION (project_info.txt) overrides; everything
+    else (_brief_description_tail) describes the generated structure itself and
+    stays auto-generated regardless, since a manual override can't know the
+    envelope dimensions/components/inner-tower details until the model is parsed."""
     purpose = str(project.get("PURPOSE") or "the intended work activity").strip()
     scaffold_type = str(project.get("SCAFFOLD_TYPE") or "").strip()
     location_text = str(project.get("LOCATION") or "").strip()
@@ -1112,6 +1117,17 @@ def _brief_description(project, structural, structure_above_ground):
     work_order = str(project.get("WORK_ORDER") or "").strip()
     work_order_text = f" under work order {work_order}" if work_order else ""
     location_sentence = f" at {location_text}" if location_text else ""
+
+    if scaffold_type:
+        article = _indefinite_article(scaffold_type)
+        opening = f"This document describes the structural design of {article} {scaffold_type} scaffold required for "
+    else:
+        opening = "This document describes the structural design of a scaffold required for "
+
+    return f"{opening}{purpose}{equipment_text}{work_order_text}{location_sentence}."
+
+
+def _brief_description_tail(structural, structure_above_ground):
     height_sentence = f" The structure is {structure_above_ground}m above ground level." if structure_above_ground else ""
 
     has_platforms = any(
@@ -1131,12 +1147,6 @@ def _brief_description(project, structural, structure_above_ground):
     else:
         component_text = components[0]
 
-    if scaffold_type:
-        article = _indefinite_article(scaffold_type)
-        opening = f"This document describes the structural design of {article} {scaffold_type} scaffold required for "
-    else:
-        opening = "This document describes the structural design of a scaffold required for "
-
     inner_tower = _radial_inner_support_tower(structural)
     inner_tower_sentence = ""
     if inner_tower:
@@ -1147,11 +1157,18 @@ def _brief_description(project, structural, structure_above_ground):
         )
 
     return (
-        f"{opening}"
-        f"{purpose}{equipment_text}{work_order_text}{location_sentence}. "
         f"The scaffold envelope is {structural['dimension_display']} {structural.get('dimension_label', '(length x width x height)')} and "
         f"is configured with {component_text} as indicated on the approved drawing.{height_sentence}{inner_tower_sentence}"
     )
+
+
+def _brief_description(project, structural, structure_above_ground):
+    manual_intro = str(project.get('BRIEF_DESCRIPTION') or '').strip()
+    intro = manual_intro or _brief_description_intro(project)
+    if intro and not intro.endswith((".", "!", "?")):
+        intro += "."
+    tail = _brief_description_tail(structural, structure_above_ground)
+    return f"{intro} {tail}"
 
 
 def _connection_class(max_axial):
@@ -2178,8 +2195,7 @@ def main():
     structural['swl_kn_m2'] = swl_kn_m2
     structural['swl_display'] = _format_load_value(swl_kn_m2)
     structural['swl_load_class'] = None if is_load_bearing else _load_class_for_intensity(swl_kn_m2)
-    manual_brief_description = str(project.get('BRIEF_DESCRIPTION') or '').strip()
-    structural['brief_description'] = manual_brief_description or _brief_description(
+    structural['brief_description'] = _brief_description(
         project,
         structural,
         _format_number(structure_above_ground),

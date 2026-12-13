@@ -1511,6 +1511,17 @@ def add_level_guides_t(canvas: Canvas, levels, y0, y1, major_levels):
             canvas.line((level, y0), (level, y1), layer="LEVEL_GUIDE", ltype="DASHED")
 
 
+def _in_radial_elevation_window(p, cx, cz, refs, half_width):
+    """True if plan point p sits inside the one-bay-wide window either facing the
+    viewer or directly behind it (see make_view's radial-elevation handling)."""
+    angle = math.atan2(p[2] - cz, p[0] - cx)
+    for ref in refs:
+        d = abs(((angle - ref + math.pi) % (2 * math.pi)) - math.pi)
+        if d <= half_width + 1e-6:
+            return True
+    return False
+
+
 def make_view(joints, members, levels, outdir: Path, name, axis_a, axis_b):
     vals_a = [p[axis_a] for p in joints.values()]
     vals_b = [p[axis_b] for p in joints.values()]
@@ -1519,31 +1530,69 @@ def make_view(joints, members, levels, outdir: Path, name, axis_a, axis_b):
 
     lie_down = axis_b == 1 and (bmax - bmin) > TALL_ELEVATION_HEIGHT
 
+    radial = detect_radial_rings(joints, members)
+    radial_plan = radial if (radial is not None and name == "plan" and axis_a == 0 and axis_b == 2) else None
+    radial_elevation = radial if (radial is not None and name in ("front", "side") and axis_b == 1) else None
+
+    # A flat projection of every member in a radial tower (72 bays wrapped around a
+    # circle) overlaps into unreadable spaghetti once Z (or X) is dropped - every bay
+    # lands on top of every other one. Instead draw only the one bay facing the viewer
+    # and its mirror directly behind: since every ring repeats all the way around, that
+    # single front-to-back slice already shows every ring's standards, levels and
+    # bracing - a true, legible section through the tower's centreline, with the plan
+    # view carrying the radius / bay-count dimensions.
+    draw_members = members
+    major_joints_a = joints
+    if radial_elevation:
+        cx, cz = radial_elevation["center"]
+        ref0 = 0.0 if axis_a == 0 else math.pi / 2
+        refs = (ref0, ref0 + math.pi)
+        half_width = math.radians(radial_elevation["bay_angle_deg"]) / 2.0
+        window_joints = {
+            jid: p for jid, p in joints.items()
+            if _in_radial_elevation_window(p, cx, cz, refs, half_width)
+        }
+        draw_members = {
+            mid: (a, b) for mid, (a, b) in members.items()
+            if a in window_joints and b in window_joints
+        }
+        major_joints_a = window_joints
+
     canvas = Canvas()
     if lie_down:
         # Rotated: the height (b) axis now runs along canvas-X, the width (a) axis
         # along canvas-Y.
-        draw_projection(canvas, joints, members, lambda p: (p[axis_b], p[axis_a]))
+        draw_projection(canvas, joints, draw_members, lambda p: (p[axis_b], p[axis_a]))
     else:
-        draw_projection(canvas, joints, members, lambda p: (p[axis_a], p[axis_b]))
+        draw_projection(canvas, joints, draw_members, lambda p: (p[axis_a], p[axis_b]))
 
-    radial = detect_radial_rings(joints, members) if (name == "plan" and axis_a == 0 and axis_b == 2) else None
-
-    major_a = major_axis_values(joints, axis_a, max_values=12, min_gap=0.35)
+    # major_a is dimensioned from only the window's joints for a radial elevation, so
+    # the chain reflects the one bay actually drawn instead of every bay's near-
+    # duplicate X/Z position around the full circle.
+    major_a = major_axis_values(major_joints_a, axis_a, max_values=12, min_gap=0.35)
     major_b = major_axis_values(joints, axis_b, max_values=12, min_gap=0.30 if axis_b == 1 else 0.35)
 
     if lie_down:
         add_level_guides_t(canvas, levels, amin - 0.18, amax + 0.18, major_b)
         add_chain_horizontal(canvas, major_b, amin - 0.38, amin, amin - 0.75)
         add_chain_vertical(canvas, major_a, bmin - 0.70, bmin, bmin - 1.15)
+        note_x, note_y = (bmin + bmax) / 2.0, amin - 1.15
     else:
         if axis_b == 1:
             add_level_guides(canvas, levels, amin - 0.18, amax + 0.18, major_b)
-        if radial:
-            add_radial_dimensions(canvas, radial)
+        if radial_plan:
+            add_radial_dimensions(canvas, radial_plan)
         else:
             add_chain_horizontal(canvas, major_a, bmin - 0.38, bmin, bmin - 0.75)
             add_chain_vertical(canvas, major_b, amax + 0.70, amax, amax + 1.15)
+        note_x, note_y = (amin + amax) / 2.0, bmin - 0.95
+
+    if radial_elevation:
+        for i, line in enumerate([
+            "SECTION THROUGH CENTRELINE - ONE REPRESENTATIVE BAY, FRONT AND BACK",
+            "(see plan view for radius / bay dimensions)",
+        ]):
+            canvas.text(line, (note_x, note_y - i * 0.13), 0.085, layer="TEXT", align="center")
 
     path = outdir / f"scaffold_{name}_view.dxf"
     if ezdxf_available():

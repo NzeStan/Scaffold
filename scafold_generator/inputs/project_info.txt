@@ -2,8 +2,8 @@
 # Lines starting with # are ignored. Format: KEY: value
 
 # Document
-DOCUMENT_NO:         PMS-WA-ARCO-107
-SCAFFOLD_DRAWING_NO: PMS-WA-ARCO-107
+DOCUMENT_NO:         PMS-WA-ARCO-104
+SCAFFOLD_DRAWING_NO: PMS-WA-ARCO-104
 REVISION:            0
 
 # Integrated outputs
@@ -24,9 +24,9 @@ SHOW_BOARDED_PLATFORM:       yes
 SHOW_SOLE_BOARD_POSTER:      yes
 
 # Scaffold location and type
-LOCATION:            Biological filter area
-AREA:                Area A
-SCAFFOLD_TYPE:       Independent
+LOCATION:            Chiller 1/2
+AREA:                C
+SCAFFOLD_TYPE:       Load Bearing
 RISK_LEVEL:          High
 
 # Load Intensity (SWL)
@@ -69,7 +69,7 @@ TIE_FORCE_FZ:
 TIE_FORCE_FY:
 
 PERMIT_NO:           
-ERMT_NO:             PIC/PMS/26/4668
+ERMT_NO:             PIC/PMS/26/4516
 
 # Optional cover-page callouts, shown once under Brief Description (after the tie display
 # if this project has ties). Leave blank to omit entirely.
@@ -80,8 +80,8 @@ DESIGNED_BY_ID:      PMS/C3-1141
 DESIGNED_BY_NAME:    Nnamani, Ifeanyi
 VERIFIED_BY_ID:      PMS/612C
 VERIFIED_BY_NAME:    Olowo, Peter
-REVIEWED_BY_ID:      PIC/31C
-REVIEWED_BY_NAME:    Mustapha, Mahmud  
+REVIEWED_BY_ID:      PIC/32C
+REVIEWED_BY_NAME:    Ogili, Ugochukwu  
 APPROVED_BY_ID:      PIC/2
 APPROVED_BY_NAME:    Chima, Tasieobi
 CHECKED_BY_ID:       PMS/6
@@ -89,11 +89,12 @@ CHECKED_BY_NAME:     Omikunle, Akinwale
 PREPARED_BY_NAME:
 
 
-# Brief Description of Scaffold Design (cover page). Leave blank for automatic —
-# built up from PURPOSE, SCAFFOLD_TYPE, LOCATION, EQUIPMENT_NAME/TAG, WORK_ORDER and the
-# scaffold envelope dimensions below. Fill this in to take full manual control instead —
-# whatever is typed here is shown verbatim, with no auto-generation at all.
-BRIEF_DESCRIPTION:
+# Brief Description of Scaffold Design (cover page), opening sentence(s) only. Leave
+# blank for automatic — built up from PURPOSE, SCAFFOLD_TYPE, LOCATION, EQUIPMENT_NAME/TAG
+# and WORK_ORDER. Fill this in to replace just that opening part with your own wording —
+# the scaffold envelope dimensions/components sentence that follows is always
+# auto-generated from the model and gets appended after whatever is typed here.
+BRIEF_DESCRIPTION: This document describes the structural design of a Load Bearing scaffold required for 1/2-E-3705 / 1/2-E-3706 air cooler pair (motors excluded), the equipment would be dropped on the scaffold by a crane. The bundle and the fan assembly (including its cover) will be lowered separately at Chiller 1/2.
 
 # Job details
 # Use EQUIPMENT_TAG for equipment-tagged jobs, or LINE_NUMBER for line-only jobs (no equipment
@@ -101,8 +102,8 @@ BRIEF_DESCRIPTION:
 EQUIPMENT_NAME:
 EQUIPMENT_TAG:      
 LINE_NUMBER:        
-WORK_ORDER:         10119595 
-PURPOSE:            Personnel work access during the maintenance activities
+WORK_ORDER:          
+PURPOSE:            1/2-E-3705 / 1/2-E-3706 air cooler pair (motors excluded), the equipment would be dropped on the scaffold by a crane. The bundle and the fan assembly (including its cover) will be lowered separately
 STRUCTURE_ABOVE_GROUND_M: 
 WIND_CALC_HEIGHT_M: 
 DOC_LIFE:            3 Years

@@ -1013,31 +1013,62 @@ def dim_between(canvas, p0, p1, offset, text=None, text_height=0.11, layer="DIME
     canvas.text(label, label_pt, text_height, rotation=deg, layer=layer, color=DIM_COLOR, align="center")
 
 
-def _radial_member_samples(radial):
-    """One representative ledger (circumferential member) and one representative
-    transom (radial member) to dimension - "one each" is enough since every bay is
-    identical by symmetry."""
+def _rings_at_level(radial, joints, y_level, tol):
+    """Which of the model's overall rings (see detect_radial_rings, built from the
+    whole model at once) actually have real nodes at this one plan page's elevation,
+    filtered down to just those positions and re-sorted by angle. A radial tower's
+    rings don't all necessarily run the full height - an apex ring that only exists
+    at the very top boarded deck, or an outer-edge platform that isn't boarded at
+    every lift - so what gets dimensioned on a given page has to be re-derived per
+    page rather than assumed from the whole model's ring list (the old code always
+    dimensioned the same pair of points regardless of page, which on every page but
+    the one they actually belonged to meant dimensioning a line nothing was drawn
+    on)."""
     cx, cz = radial['center']
+    xz_to_ys = {}
+    for p in joints.values():
+        xz_to_ys.setdefault((round(p[0], 3), round(p[2], 3)), []).append(p[1])
 
-    def by_angle(ring):
-        return sorted(ring['points'], key=lambda p: math.atan2(p[1] - cz, p[0] - cx))
+    out = []
+    for ring in radial['rings']:
+        pts = [p for p in ring['points'] if any(abs(y - y_level) < tol for y in xz_to_ys.get(p, []))]
+        if len(pts) < 2:
+            continue
+        pts.sort(key=lambda p: math.atan2(p[1] - cz, p[0] - cx))
+        out.append({'radius': ring['radius'], 'points': pts})
+    return out
 
-    rings = radial['rings']
-    inner_sorted = by_angle(rings[0])
-    ledger = (inner_sorted[0], inner_sorted[1]) if len(inner_sorted) >= 2 else None
 
-    transom = None
-    if len(rings) >= 2:
-        outer_sorted = by_angle(rings[1])
-        p_in = inner_sorted[0]
-        in_angle = math.atan2(p_in[1] - cz, p_in[0] - cx)
+def _ring_ledger_sample(ring, level_xz_to_jid, member_pairs):
+    """One real, actually-connected bay chord (circumferential ledger) within this
+    ring at this level, if any - most adjacent pairs qualify, but detect_radial_rings
+    allows a ring to have one unconnected gap (e.g. an access opening), so this
+    checks rather than assumes the first pair is a real member."""
+    pts = ring['points']
+    n = len(pts)
+    for i in range(n):
+        a, b = pts[i], pts[(i + 1) % n]
+        ja, jb = level_xz_to_jid.get(a), level_xz_to_jid.get(b)
+        if ja is not None and jb is not None and frozenset((ja, jb)) in member_pairs:
+            return (a, b)
+    return None
+
+
+def _ring_pair_transom(ring_in, ring_out, level_xz_to_jid, member_pairs, cx, cz):
+    """One real, actually-connected radial transom between two adjacent rings at
+    this level, if any - some ring-to-ring steps have no connecting members at a
+    given level at all (e.g. an edge platform only boarded at certain lifts), and
+    there is nothing to dimension there (see _rings_at_level)."""
+    for p_in in ring_in['points']:
+        a_in = math.atan2(p_in[1] - cz, p_in[0] - cx)
         p_out = min(
-            outer_sorted,
-            key=lambda p: abs(((math.atan2(p[1] - cz, p[0] - cx) - in_angle + math.pi) % (2 * math.pi)) - math.pi),
+            ring_out['points'],
+            key=lambda p: abs(((math.atan2(p[1] - cz, p[0] - cx) - a_in + math.pi) % (2 * math.pi)) - math.pi),
         )
-        transom = (p_in, p_out)
-
-    return ledger, transom
+        ja, jb = level_xz_to_jid.get(p_in), level_xz_to_jid.get(p_out)
+        if ja is not None and jb is not None and frozenset((ja, jb)) in member_pairs:
+            return (p_in, p_out)
+    return None
 
 
 def draw_radial_plan(canvas, joints, members, radial, level_refs, tie_joints, ox, oz, tol=TOL):
@@ -1058,26 +1089,53 @@ def draw_radial_plan(canvas, joints, members, radial, level_refs, tie_joints, ox
         if pt is not None and abs(pt[1] - y_level) < tol:
             draw_tie_marker(canvas, (ox + pt[0], oz + pt[2]))
 
-    # One radius leader per ring, fanned out at different angles so the labels
-    # don't overlap when rings sit close together.
-    base_angle = math.radians(100)
-    step = math.radians(18)
-    for i, ring in enumerate(radial['rings']):
-        angle = base_angle + i * step
-        point = (ccx + ring['radius'] * math.cos(angle), ccz + ring['radius'] * math.sin(angle))
-        dim_radius(canvas, (ccx, ccz), point)
+    rings_here = _rings_at_level(radial, joints, y_level, tol)
+    level_xz_to_jid = {
+        (round(p[0], 3), round(p[2], 3)): jid
+        for jid, p in joints.items() if abs(p[1] - y_level) < tol
+    }
+    member_pairs = {frozenset(pair) for pair in members.values()}
 
-    ledger, transom = _radial_member_samples(radial)
-    if ledger:
+    # One bay (ledger) dimension per distinct bay geometry actually present at this
+    # level. An ordinary level has one uniform bay angle throughout, so this is just
+    # one dimension as before - but a fully-boarded top deck can have inner rings
+    # that merge into coarser bays nearer the centre, so every distinct bay count
+    # present gets its own representative dimension instead of assuming the
+    # innermost ring's bay stands for all of them.
+    seen_bay_counts = set()
+    for ring in rings_here:
+        if len(ring['points']) in seen_bay_counts:
+            continue
+        ledger = _ring_ledger_sample(ring, level_xz_to_jid, member_pairs)
+        if ledger is None:
+            continue
+        seen_bay_counts.add(len(ring['points']))
         p0 = (ox + ledger[0][0], oz + ledger[0][1])
         p1 = (ox + ledger[1][0], oz + ledger[1][1])
         mid = ((p0[0] + p1[0]) / 2.0, (p0[1] + p1[1]) / 2.0)
-        outward = 1 if math.hypot(mid[0] - ccx, mid[1] - ccz) >= radial['rings'][0]['radius'] else -1
+        outward = 1 if math.hypot(mid[0] - ccx, mid[1] - ccz) >= ring['radius'] else -1
         dim_between(canvas, p0, p1, 0.2 * outward)
-    if transom:
+
+    # One transom (ring-to-ring pitch) dimension per adjacent ring pair that is
+    # actually connected at this level - chained ring to ring, exactly like the
+    # lettered-grid elevations' own bay-by-bay dimension chain, rather than a
+    # separate radius leader per ring from the centre (which only ever touches the
+    # ring at one end - the centre mark is a reference point, not a built thing - so
+    # it wasn't a real two-point dimension and is dropped in favour of this chain).
+    for ring_in, ring_out in zip(rings_here, rings_here[1:]):
+        transom = _ring_pair_transom(ring_in, ring_out, level_xz_to_jid, member_pairs, cx, cz)
+        if transom is None:
+            continue
         p0 = (ox + transom[0][0], oz + transom[0][1])
         p1 = (ox + transom[1][0], oz + transom[1][1])
         dim_between(canvas, p0, p1, -0.2)
+
+    # One overall radius dimension, centre to the outermost ring actually present at
+    # this level - the ring-to-ring chain above already accounts for every ring in
+    # between, so this is the one legitimate centre-referenced dimension needed.
+    if rings_here:
+        outer_point = rings_here[-1]['points'][0]
+        dim_radius(canvas, (ccx, ccz), (ox + outer_point[0], oz + outer_point[1]))
 
     outer = radial['rings'][-1]['radius']
     title_block_text(
@@ -1287,16 +1345,56 @@ def draw_tie_callout(canvas, joints, tie_joints):
 
 
 # ── isometric / radial elevation (used only when detect_radial_rings fires) ──
-def draw_radial_elevation(canvas, joints, members, h_axis, y_levels, view_name, ox=0.0, oy=0.0, tol=TOL):
+def _radial_elevation_window(radial, h_axis):
+    """Angles (relative to the plan centre) of the one representative bay facing the
+    viewer and its mirror directly behind, for the given elevation's viewing axis --
+    e.g. FRONT (h_axis=0, looking along Z) wants the bays straddling angle 0 deg/180
+    deg, SIDE (h_axis=2, looking along X) wants the ones straddling 90 deg/270 deg.
+    Every ring is built from the same angular grid (see detect_radial_rings), so taking
+    only members with both ends inside this one-bay-wide window at either reference
+    angle keeps every ring's standards (left and right of centre) while dropping every
+    other bay around the circle -- the same "one bay is representative of all of them"
+    convention already used for the plan view's dimensions and the live-load workings.
+    """
+    ref0 = 0.0 if h_axis == 0 else math.pi / 2
+    return (ref0, ref0 + math.pi), math.radians(radial["bay_angle_deg"]) / 2.0
+
+
+def _in_radial_elevation_window(p, cx, cz, refs, half_width):
+    angle = math.atan2(p[2] - cz, p[0] - cx)
+    for ref in refs:
+        d = abs(((angle - ref + math.pi) % (2 * math.pi)) - math.pi)
+        if d <= half_width + 1e-6:
+            return True
+    return False
+
+
+def draw_radial_elevation(canvas, joints, members, h_axis, y_levels, view_name, radial, ox=0.0, oy=0.0, tol=TOL):
+    """A flat projection of every member in a radial tower (72 bays wrapped around a
+    circle) overlaps into unreadable spaghetti -- every bay lands on top of every
+    other one once Z (or X) is dropped. Instead, draw only the one bay facing the
+    viewer and its mirror directly behind (see _radial_elevation_window): since every
+    ring repeats around the full circle, that single front-to-back slice already shows
+    every ring's standards, levels and bracing -- a true, legible section through the
+    tower's centreline, with the plan view carrying the radius / bay-count dimensions.
+    """
     y_levels = sorted(y_levels)
     ymin, ymax = y_levels[0], y_levels[-1]
     h_vals_all = [p[h_axis] for p in joints.values()]
     hmin, hmax = min(h_vals_all), max(h_vals_all)
     lie_down = (ymax - ymin) > TALL_ELEVATION_HEIGHT
 
+    cx, cz = radial["center"]
+    refs, half_width = _radial_elevation_window(radial, h_axis)
+
     done = set()
     for _, (a, b) in members.items():
         pa, pb = joints[a], joints[b]
+        if not (
+            _in_radial_elevation_window(pa, cx, cz, refs, half_width)
+            and _in_radial_elevation_window(pb, cx, cz, refs, half_width)
+        ):
+            continue
         if lie_down:
             p0, p1 = (pa[1], pa[h_axis]), (pb[1], pb[h_axis])
         else:
@@ -1328,7 +1426,11 @@ def draw_radial_elevation(canvas, joints, members, h_axis, y_levels, view_name, 
 
     title_block_text(
         canvas, centre_x, base_y_text,
-        [f"{CONFIG['STRUCTURE_LABEL']} {view_name} VIEW - RADIAL", "(see plan view for radius / bay dimensions)"],
+        [
+            f"{CONFIG['STRUCTURE_LABEL']} {view_name} VIEW - RADIAL",
+            "SECTION THROUGH CENTRELINE - ONE REPRESENTATIVE BAY, FRONT AND BACK",
+            "(see plan view for radius / bay dimensions)",
+        ],
     )
 
 
@@ -1453,8 +1555,9 @@ def _chunk(seq, size):
 def make_front(joints, members, xs, zs, standard_positions, level_list, tie_joints, outdir):
     canvas0 = Canvas()
     pages = []
-    if detect_radial_rings(joints, members):
-        draw_radial_elevation(canvas0, joints, members, 0, [y for _, y in level_list], "FRONT")
+    radial = detect_radial_rings(joints, members)
+    if radial:
+        draw_radial_elevation(canvas0, joints, members, 0, [y for _, y in level_list], "FRONT", radial)
         pages = [canvas0]
     else:
         x_labels = axis_labels(0, len(xs))
@@ -1478,8 +1581,9 @@ def make_front(joints, members, xs, zs, standard_positions, level_list, tie_join
 def make_side(joints, members, xs, zs, standard_positions, level_list, tie_joints, outdir):
     canvas0 = Canvas()
     pages = []
-    if detect_radial_rings(joints, members):
-        draw_radial_elevation(canvas0, joints, members, 2, [y for _, y in level_list], "SIDE")
+    radial = detect_radial_rings(joints, members)
+    if radial:
+        draw_radial_elevation(canvas0, joints, members, 2, [y for _, y in level_list], "SIDE", radial)
         pages = [canvas0]
     else:
         z_labels = axis_labels(2, len(zs))
