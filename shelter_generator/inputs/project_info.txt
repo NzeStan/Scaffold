@@ -1,0 +1,127 @@
+# Shelter Scaffold Report Generator - project_info.txt
+# Lines starting with # are ignored. Format: KEY: value
+
+# Document
+DOCUMENT_NO:         PMS-WA-ARCO-086
+SCAFFOLD_DRAWING_NO: PMS-WA-ARCO-086
+REVISION:            1
+
+# Integrated outputs
+# ENGINEERING_DRAWING_FORMAT options: standard, grid, none
+AUTO_RENDER_3D_MODEL:        yes
+AUTO_ENGINEERING_DRAWINGS:   yes
+ENGINEERING_DRAWING_FORMAT:  standard
+# Show the large 3D Isometric View as the last page of the PDF (default: yes)
+SHOW_3D_ISOMETRIC_PAGE:      no
+# Draw a timber sole board directly under each base plate in the 3D model (default: no)
+SHOW_SOLE_BOARD:             no
+# Draw a base plate at each base support node in the 3D model (default: yes)
+SHOW_BASE_PLATE:             yes
+# Append the "Sole Board Reject Poster" safety page as the last page of the PDF (default: yes)
+SHOW_SOLE_BOARD_POSTER:      yes
+
+# Shelter location and type
+LOCATION:            Train 2
+AREA:                D
+SCAFFOLD_TYPE:       Shelter
+# Optional descriptor for the shelter's designated use, e.g. Security, Rest, Smoking.
+# Inserted before SCAFFOLD_TYPE in the brief description (e.g. "a Security Shelter
+# Scaffold scaffold required for..."). Leave blank for no qualifier.
+SHELTER_USE:  meeting room
+# Set to yes only when the shelter is tied to a parent structure.
+SHELTER_TIED:        no
+RISK_LEVEL:          Medium
+
+# Shelter live load inputs
+# Roof live load per BS EN 1991-1-1 Clause 6.3.4.1.
+ROOF_LIVE_LOAD_KN_M2:      0.4
+# Seat load is a UDL applied to the seat ledgers.
+SEAT_LIVE_LOAD_KN_M:       0.75
+# Main walking platform live load.
+PLATFORM_LIVE_LOAD_KN_M2:  1.5
+# Nominal occupant mass(es) in kg for the safe occupancy calculation. Comma-separated;
+# the heaviest mass gives the governing (most conservative) safe maximum occupancy.
+#OCCUPANT_MASSES_KG:        80,100
+OCCUPANT_MASSES_KG:         100
+
+CATEGORY_1_ASSURANCE_NOTE: no
+
+# Uplift resistance / counterweight inputs
+UPLIFT_RESISTANCE_ENABLED: yes
+# Optional overrides. Leave blank to use STAAD output totals for WLY and DL.
+UPLIFT_TOTAL_WLY_KN:
+UPLIFT_DEAD_LOAD_KN:
+UPLIFT_ANCHORAGE_POINTS:   6
+CONCRETE_BLOCK_LENGTH_M:   0.6
+CONCRETE_BLOCK_WIDTH_M:    0.4
+CONCRETE_BLOCK_HEIGHT_M:   0.3
+CONCRETE_UNIT_WEIGHT_KN_M3: 24
+
+# Reaction on Parent Structure (ties).
+# Shelter parent-structure reactions are reported only when SHELTER_TIED is yes.
+SHOW_TIE_REACTIONS: no
+TIE_DISPLAY:         sum
+TIE_FORCE_FX:
+TIE_FORCE_FZ:
+
+PERMIT_NO:
+ERMT_NO:             PIC/PMS/26/3722
+
+# Optional cover-page callouts, shown once under Brief Description (after the tie display
+# if this project has ties). Leave blank to omit entirely.
+NOTE:
+WARNING:
+
+# Personnel
+DESIGNED_BY_ID:      PMS/C3-1141
+DESIGNED_BY_NAME:    Nnamani, Ifeanyi
+VERIFIED_BY_ID:      PMS/612C
+VERIFIED_BY_NAME:    Olowo, Peter
+REVIEWED_BY_ID:      PIC/31C
+REVIEWED_BY_NAME:    Mustapha, Mahmud
+APPROVED_BY_ID:      PIC/2
+APPROVED_BY_NAME:    Chima, Tasieobi
+CHECKED_BY_ID:       PMS/6
+CHECKED_BY_NAME:     Omikunle, Akinwale
+PREPARED_BY_NAME:
+
+
+# Brief Description of Scaffold Design (cover page), opening sentence(s) only. Leave
+# blank for automatic — built up from PURPOSE, SCAFFOLD_TYPE, SHELTER_USE, LOCATION and
+# WORK_ORDER. Fill this in to replace just that opening part with your own wording — the
+# scaffold envelope dimensions/components sentence that follows is always auto-generated
+# from the model and gets appended after whatever is typed here.
+BRIEF_DESCRIPTION:
+
+# Job details
+WORK_ORDER:
+PURPOSE:             turnaround activities
+STRUCTURE_ABOVE_GROUND_M:
+WIND_CALC_HEIGHT_M:
+DOC_LIFE:            3 Years
+
+# Deflection Check - auto-extracted from .out file SLS combination results.
+# Override only if auto-extraction fails:
+MAX_VERT_DISP_MM:0.590
+MAX_VERT_DISP_LC: 11
+MAX_HORIZ_DISP_MM:0.617
+MAX_HORIZ_DISP_LC:10
+# Member ID whose length defines the span L for deflection limits (optional).
+# If blank, the member connected to the critical-displacement node is used automatically.
+MAX_VERT_MEMBER:861
+MAX_HORIZ_MEMBER:1364
+
+# Connection Stability Check (coupler slipping) - auto-computed from the STAAD member
+# forces output (peak axial force among horizontal ledgers/transoms over the ULS load
+# cases, then the SLS load cases if the ULS check fails Class B).
+# Override only if the automatic computation can't be trusted for this project:
+MAX_AXIAL_KN:
+MAX_AXIAL_MEMBER:
+MAX_AXIAL_NODE:
+MAX_AXIAL_LC:
+# Optional separate override for the SLS fallback value (only used if the ULS check,
+# using MAX_AXIAL_KN above, fails). Leave blank to compute it automatically.
+MAX_AXIAL_SLS_KN:
+MAX_AXIAL_SLS_MEMBER:
+MAX_AXIAL_SLS_NODE:
+MAX_AXIAL_SLS_LC:

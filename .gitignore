@@ -4,9 +4,25 @@ scafold_generator/images/*
 aframe_generator/output/
 aframe_generator/images/*
 !aframe_generator/images/README.txt
+shelter_generator/output/
+shelter_generator/images/*
+!shelter_generator/images/README.txt
 2D_3D_GENERATOR/pdf_output/
 2D_3D_GENERATOR/dxf_output/
 2D_3D_GENERATOR/title_block_values.txt
+
+# Shared scratch state rewritten by whichever generator's report ran most recently --
+# not real source, and committing it just churns between whatever project last ran.
+3D Renderer/platforms.txt
+# Default output filenames of scaffold_renderer.py when run without --output.
+3D Renderer/scaffold_render.png
+3D Renderer/scaffold_render.jpg
+# Stray scratch/inspection screenshot, not referenced anywhere in code.
+2D_3D_GENERATOR/3D-VIEW_0.png
+# Orphaned duplicate logo -- the code only ever looks for company_logo.png/.jpeg/.jpg,
+# never this "1" variant, so it's unused dead weight.
+2D_3D_GENERATOR/company_logo1.jpg
+
 to_be_deleted_after_radial_implementation/
 scaffold_structure/to_be_deleted_after_radial_implementation/
 
@@ -14,6 +30,7 @@ scaffold_structure/to_be_deleted_after_radial_implementation/
 # GitHub's 100MB file size limit on large/complex models.
 scafold_generator/inputs/staad_output.txt
 aframe_generator/inputs/staad_output.txt
+shelter_generator/inputs/staad_output.txt
 
 # Python
 __pycache__/
